@@ -4,6 +4,7 @@ import {
   deleteField,
   doc,
   DocumentData,
+  documentId,
   getDoc,
   getDocs,
   limit,
@@ -13,11 +14,22 @@ import {
   QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  db,
+  FIREBASE_UPGRADE_URL,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
+import {
+  isDataImageUrl,
+  uploadImageDataUrlToStorage,
+  uploadPropertyAssetsToStorage,
+} from './storageService';
 import { trackVisitorInquiryConversion } from './visitorTracking';
 import {
   CarpetAreaSource,
@@ -56,7 +68,6 @@ import {
   UnitSellerCategory,
 } from '../types/property';
 import { SAMPLE_PORTFOLIO_SEEDS } from '../data/samplePortfolio';
-import { fitDataUrlToMaxLength } from '../utils/documentProcessor';
 import { MAX_PRICE_ALERTS } from '../utils/priceAlerts';
 import {
   mergeCategorizedIntoFlatAmenities,
@@ -72,42 +83,202 @@ import {
   normalizeSearchFilters,
 } from '../utils/recentSearches';
 
-function isQuotaError(err: unknown): boolean {
+export const PROPERTIES_PAGE_SIZE = 20;
+
+export type FirestoreErrorKind =
+  | 'quota-exceeded'
+  | 'offline'
+  | 'permission-denied'
+  | 'index-required'
+  | 'storage-error'
+  | 'unknown';
+
+export interface FirestoreUiError {
+  kind: FirestoreErrorKind;
+  code: string;
+  message: string;
+  rawMessage: string;
+  operation: OperationType;
+  path: string | null;
+  upgradeUrl?: string;
+}
+
+export interface PropertyPageResult {
+  items: PropertyRecord[];
+  nextCursor: QueryDocumentSnapshot<DocumentData, DocumentData> | null;
+  hasMore: boolean;
+  fromCache: boolean;
+  cachedAt?: number;
+  error?: FirestoreUiError | null;
+}
+
+export function extractRawErrorInfo(err: unknown): { code: string; rawMessage: string } {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      ? String((err as { code?: unknown }).code || '').trim()
       : '';
-  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  const msg = err instanceof Error ? err.message : String(err || '');
+
+  if (msg.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(msg) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        return { code, rawMessage: parsed.error.trim() };
+      }
+    } catch {
+      // Keep original string if not valid JSON
+    }
+  }
+
+  return { code, rawMessage: msg || 'Unknown Firestore error' };
+}
+
+function isQuotaError(err: unknown): boolean {
+  const { code, rawMessage } = extractRawErrorInfo(err);
+  const lowerCode = code.toLowerCase();
+  const msg = rawMessage.toLowerCase();
   return (
-    code === 'resource-exhausted' ||
+    lowerCode === 'resource-exhausted' ||
     msg.includes('quota') ||
     msg.includes('resource_exhausted') ||
     msg.includes('resource-exhausted') ||
     msg.includes('exhausted') ||
     msg.includes('free daily read units') ||
+    msg.includes('free daily') ||
     msg.includes('quota limit exceeded')
   );
 }
 
 function isOfflineOrUnavailableError(err: unknown): boolean {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code || '').toLowerCase()
-      : '';
-  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  const { code, rawMessage } = extractRawErrorInfo(err);
+  const lowerCode = code.toLowerCase();
+  const msg = rawMessage.toLowerCase();
   return (
-    code === 'unavailable' ||
+    lowerCode === 'unavailable' ||
     msg.includes('client is offline') ||
+    msg.includes('network error') ||
+    msg.includes('failed to fetch') ||
     msg.includes('unavailable') ||
     msg.includes('failed to get document')
   );
 }
 
-const READ_CACHE_TTL_MS = 60_000;
+export function classifyFirestoreError(
+  err: unknown,
+  operation: OperationType = OperationType.GET,
+  path: string | null = null
+): FirestoreUiError {
+  const { code, rawMessage } = extractRawErrorInfo(err);
+  const lowerCode = code.toLowerCase();
+  const lowerMsg = rawMessage.toLowerCase();
+
+  if (lowerCode.startsWith('storage/') || lowerMsg.includes('firebase storage')) {
+    return {
+      kind: 'storage-error',
+      code: code || 'storage-error',
+      message: rawMessage,
+      rawMessage,
+      operation,
+      path,
+    };
+  }
+
+  if (isQuotaError(err)) {
+    const isFreeTierDaily = lowerMsg.includes('free daily');
+    const detail = isFreeTierDaily
+      ? 'Firestore free-tier daily quota has been reached (resets daily at midnight Pacific Time).'
+      : 'Firestore read/write quota limit has been exceeded.';
+    return {
+      kind: 'quota-exceeded',
+      code: code || 'resource-exhausted',
+      message: `${detail} Details: ${rawMessage}`,
+      rawMessage,
+      operation,
+      path,
+      upgradeUrl: FIREBASE_UPGRADE_URL,
+    };
+  }
+
+  if (isOfflineOrUnavailableError(err)) {
+    return {
+      kind: 'offline',
+      code: code || 'unavailable',
+      message: `Unable to reach Firestore because the connection is offline or unavailable. Details: ${rawMessage}`,
+      rawMessage,
+      operation,
+      path,
+    };
+  }
+
+  if (
+    lowerCode === 'permission-denied' ||
+    lowerMsg.includes('missing or insufficient permissions') ||
+    lowerMsg.includes('permission_denied')
+  ) {
+    return {
+      kind: 'permission-denied',
+      code: code || 'permission-denied',
+      message: `Firestore permission denied${path ? ` (${path})` : ''}: ${rawMessage}`,
+      rawMessage,
+      operation,
+      path,
+    };
+  }
+
+  if (lowerCode === 'failed-precondition' || lowerMsg.includes('requires an index')) {
+    return {
+      kind: 'index-required',
+      code: code || 'failed-precondition',
+      message: `Firestore query requires an index or precondition: ${rawMessage}`,
+      rawMessage,
+      operation,
+      path,
+    };
+  }
+
+  return {
+    kind: 'unknown',
+    code: code || 'firestore-error',
+    message: rawMessage,
+    rawMessage,
+    operation,
+    path,
+  };
+}
+
+export function formatFirestoreErrorMessage(
+  err: unknown,
+  fallback = 'Firestore operation failed.'
+): string {
+  if (!err) return fallback;
+  const classified = classifyFirestoreError(err);
+  return classified.message || fallback;
+}
+
+const READ_CACHE_TTL_MS = 5 * 60_000;
+const QUOTA_COOLDOWN_MS = 5 * 60_000;
+const PUBLISHED_PROPERTIES_STORAGE_KEY = 'sirinava_cached_published_properties_v2';
+const ADMIN_PROPERTIES_STORAGE_KEY = 'sirinava_cached_admin_properties_v2';
 
 interface CacheEntry<T> {
   data: T;
   fetchedAt: number;
+}
+
+interface ListCacheEntry {
+  data: PropertyRecord[];
+  fetchedAt: number;
+  hasMore: boolean;
+  nextCursor: QueryDocumentSnapshot<DocumentData, DocumentData> | null;
+}
+
+interface StoredPropertyListPayload {
+  cachedAt: number;
+  hasMore: boolean;
+  items: PropertyRecord[];
 }
 
 const propertyByIdCache = new Map<string, CacheEntry<PropertyRecord | null>>();
@@ -116,58 +287,381 @@ const propertyMediaCache = new Map<string, CacheEntry<PropertyMediaItem[]>>();
 const propertyMediaInFlight = new Map<string, Promise<PropertyMediaItem[]>>();
 const propertyUnitsCache = new Map<string, CacheEntry<Partial<PropertyUnitItem>[]>>();
 const propertyUnitsInFlight = new Map<string, Promise<Partial<PropertyUnitItem>[]>>();
-let publishedPropertiesCache: CacheEntry<PropertyRecord[]> | null = null;
 
-function getSamplePropertyFallback(cleanPropertyId: string): PropertyRecord | null {
-  const match = SAMPLE_PORTFOLIO_SEEDS.find(
-    (seed, idx) =>
-      sanitizeId(seed.property.id || `sample-${idx + 1}`) === cleanPropertyId
-  );
-  if (!match) return null;
-  return normalizePropertyDoc(cleanPropertyId, match.property as PropertyRecord);
+let publishedPageCache: ListCacheEntry | null = null;
+let adminPageCache: ListCacheEntry | null = null;
+let publishedPageInFlight: Promise<PropertyPageResult> | null = null;
+let adminPageInFlight: Promise<PropertyPageResult> | null = null;
+let firestoreQuotaCooldownUntil = 0;
+let lastQuotaUiError: FirestoreUiError | null = null;
+
+function compactPropertyForLocalStorage(
+  prop: PropertyRecord,
+  mode: 'trim-plans' | 'trim-all-inline'
+): PropertyRecord {
+  const cleanCover =
+    mode === 'trim-all-inline' &&
+    typeof prop.coverImage === 'string' &&
+    prop.coverImage.startsWith('data:') &&
+    prop.coverImage.length > 60_000
+      ? ''
+      : prop.coverImage;
+
+  const cleanConfigs = (prop.flatConfigs || []).map((cfg) => {
+    const nextCfg = { ...cfg };
+    for (const field of [
+      'floorPlanUrl',
+      'groundFloorPlanUrl',
+      'firstFloorPlanUrl',
+      'secondFloorPlanUrl',
+    ] as const) {
+      const val = nextCfg[field];
+      if (typeof val === 'string' && val.startsWith('data:')) {
+        delete nextCfg[field];
+      }
+    }
+    return nextCfg;
+  });
+
+  return {
+    ...prop,
+    coverImage: cleanCover,
+    flatConfigs: cleanConfigs,
+    createdAt: undefined,
+    updatedAt: undefined,
+  };
 }
 
-function getSampleMediaFallback(cleanPropertyId: string): PropertyMediaItem[] {
-  const match = SAMPLE_PORTFOLIO_SEEDS.find(
-    (seed, idx) =>
-      sanitizeId(seed.property.id || `sample-${idx + 1}`) === cleanPropertyId
-  );
-  if (!match) return [];
-  return match.media.map((m, idx) => ({
-    ...m,
-    id: sanitizeId(m.id || `sample-media-${idx + 1}`),
-    createdBy: 'sample-seed',
-    createdAt: null,
-  }));
+function loadPropertyEnvelopeFromStorage(storageKey: string): StoredPropertyListPayload {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { cachedAt: 0, hasMore: false, items: [] };
+  }
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return { cachedAt: 0, hasMore: false, items: [] };
+    const parsed = JSON.parse(raw) as unknown;
+
+    if (Array.isArray(parsed)) {
+      const items = parsed
+        .filter(
+          (item): item is PropertyRecord =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof (item as PropertyRecord).id === 'string'
+            )
+        )
+        .map((item) => normalizePropertyDoc(item.id, item));
+      return { cachedAt: 0, hasMore: false, items };
+    }
+
+    if (parsed && typeof parsed === 'object') {
+      const env = parsed as Partial<StoredPropertyListPayload>;
+      const rawItems = Array.isArray(env.items) ? env.items : [];
+      const items = rawItems
+        .filter(
+          (item): item is PropertyRecord =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof (item as PropertyRecord).id === 'string'
+            )
+        )
+        .map((item) => normalizePropertyDoc(item.id, item));
+      return {
+        cachedAt:
+          typeof env.cachedAt === 'number' && Number.isFinite(env.cachedAt)
+            ? env.cachedAt
+            : 0,
+        hasMore: Boolean(env.hasMore),
+        items,
+      };
+    }
+
+    return { cachedAt: 0, hasMore: false, items: [] };
+  } catch {
+    return { cachedAt: 0, hasMore: false, items: [] };
+  }
 }
 
-function notifyServerSeoRevalidation(propertyId?: string): void {
-  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
-  void fetch('/api/seo/revalidate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(propertyId ? { propertyId } : {}),
-  }).catch(() => {
-    // Non-blocking best-effort SEO cache & XML sitemap refresh
+function savePropertyEnvelopeToStorage(
+  storageKey: string,
+  payload: StoredPropertyListPayload
+): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const compact = payload.items.map((p) =>
+      compactPropertyForLocalStorage(p, 'trim-plans')
+    );
+    const json = JSON.stringify({
+      cachedAt: payload.cachedAt,
+      hasMore: payload.hasMore,
+      items: compact,
+    });
+    if (json.length <= 2_500_000) {
+      window.localStorage.setItem(storageKey, json);
+      return;
+    }
+    const ultraCompact = payload.items.map((p) =>
+      compactPropertyForLocalStorage(p, 'trim-all-inline')
+    );
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        cachedAt: payload.cachedAt,
+        hasMore: payload.hasMore,
+        items: ultraCompact,
+      })
+    );
+  } catch {
+    try {
+      const ultraCompact = payload.items.map((p) =>
+        compactPropertyForLocalStorage(p, 'trim-all-inline')
+      );
+      window.localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          cachedAt: payload.cachedAt,
+          hasMore: payload.hasMore,
+          items: ultraCompact,
+        })
+      );
+    } catch {
+      // Ignore localStorage quota exceeded errors
+    }
+  }
+}
+
+function stampStorageEnvelopeStale(storageKey: string): void {
+  const existing = loadPropertyEnvelopeFromStorage(storageKey);
+  if (existing.items.length > 0 && existing.cachedAt !== 0) {
+    savePropertyEnvelopeToStorage(storageKey, {
+      ...existing,
+      cachedAt: 0,
+    });
+  }
+}
+
+export function getCachedPublishedProperties(): PropertyRecord[] {
+  if (publishedPageCache && publishedPageCache.data.length > 0) {
+    return publishedPageCache.data;
+  }
+  const storedPublished = loadPropertyEnvelopeFromStorage(
+    PUBLISHED_PROPERTIES_STORAGE_KEY
+  );
+  if (storedPublished.items.length > 0) {
+    publishedPageCache = {
+      data: storedPublished.items,
+      fetchedAt: storedPublished.cachedAt,
+      hasMore: storedPublished.hasMore,
+      nextCursor: null,
+    };
+    return storedPublished.items;
+  }
+  const adminSource =
+    adminPageCache && adminPageCache.data.length > 0
+      ? adminPageCache.data
+      : loadPropertyEnvelopeFromStorage(ADMIN_PROPERTIES_STORAGE_KEY).items;
+  return adminSource.filter((p) => p.publishStatus === 'published');
+}
+
+export function getCachedAdminProperties(): PropertyRecord[] {
+  if (adminPageCache && adminPageCache.data.length > 0) {
+    return adminPageCache.data;
+  }
+  const storedAdmin = loadPropertyEnvelopeFromStorage(ADMIN_PROPERTIES_STORAGE_KEY);
+  if (storedAdmin.items.length > 0) {
+    adminPageCache = {
+      data: storedAdmin.items,
+      fetchedAt: storedAdmin.cachedAt,
+      hasMore: storedAdmin.hasMore,
+      nextCursor: null,
+    };
+    return storedAdmin.items;
+  }
+  const storedPublished =
+    publishedPageCache && publishedPageCache.data.length > 0
+      ? publishedPageCache.data
+      : loadPropertyEnvelopeFromStorage(PUBLISHED_PROPERTIES_STORAGE_KEY).items;
+  return storedPublished;
+}
+
+function seedPropertyByIdCacheFromList(items: PropertyRecord[], now = Date.now()): void {
+  for (const item of items) {
+    propertyByIdCache.set(item.id, { data: item, fetchedAt: now });
+  }
+}
+
+export type PropertyCacheChangeEvent =
+  | { type: 'upsert'; property: PropertyRecord }
+  | { type: 'delete'; propertyId: string }
+  | { type: 'invalidate'; propertyId?: string };
+
+const propertyCacheListeners = new Set<(event: PropertyCacheChangeEvent) => void>();
+
+export function subscribePropertyCacheUpdates(
+  listener: (event: PropertyCacheChangeEvent) => void
+): () => void {
+  propertyCacheListeners.add(listener);
+  return () => {
+    propertyCacheListeners.delete(listener);
+  };
+}
+
+function emitPropertyCacheUpdate(event: PropertyCacheChangeEvent): void {
+  propertyCacheListeners.forEach((cb) => {
+    try {
+      cb(event);
+    } catch {
+      // Isolate listener errors
+    }
   });
 }
 
-function invalidatePropertyCache(propertyId: string, revalidateSeo = false): void {
-  publishedPropertiesCache = null;
-  const cleanId = sanitizeId(propertyId);
-  propertyByIdCache.delete(cleanId);
-  propertyByIdInFlight.delete(cleanId);
-  propertyMediaCache.delete(`${cleanId}::admin`);
-  propertyMediaCache.delete(`${cleanId}::public`);
-  propertyMediaInFlight.delete(`${cleanId}::admin`);
-  propertyMediaInFlight.delete(`${cleanId}::public`);
-  propertyUnitsCache.delete(`${cleanId}::admin`);
-  propertyUnitsCache.delete(`${cleanId}::public`);
-  propertyUnitsInFlight.delete(`${cleanId}::admin`);
-  propertyUnitsInFlight.delete(`${cleanId}::public`);
-  if (revalidateSeo) {
-    notifyServerSeoRevalidation(cleanId);
+function upsertPropertyInLocalCaches(record: PropertyRecord): void {
+  const normalized = normalizePropertyDoc(record.id, record);
+  const now = Date.now();
+  propertyByIdCache.set(normalized.id, { data: normalized, fetchedAt: now });
+
+  const baseAdmin =
+    adminPageCache?.data ?? loadPropertyEnvelopeFromStorage(ADMIN_PROPERTIES_STORAGE_KEY).items;
+  const nextAdmin = [
+    normalized,
+    ...baseAdmin.filter((p) => p.id !== normalized.id),
+  ];
+  const adminHasMore = adminPageCache?.hasMore ?? false;
+  adminPageCache = {
+    data: nextAdmin,
+    fetchedAt: now,
+    hasMore: adminHasMore,
+    nextCursor: adminPageCache?.nextCursor ?? null,
+  };
+  savePropertyEnvelopeToStorage(ADMIN_PROPERTIES_STORAGE_KEY, {
+    cachedAt: now,
+    hasMore: adminHasMore,
+    items: nextAdmin,
+  });
+
+  const basePublished =
+    publishedPageCache?.data ??
+    loadPropertyEnvelopeFromStorage(PUBLISHED_PROPERTIES_STORAGE_KEY).items;
+  const nextPublished =
+    normalized.publishStatus === 'published'
+      ? [normalized, ...basePublished.filter((p) => p.id !== normalized.id)]
+      : basePublished.filter((p) => p.id !== normalized.id);
+  const pubHasMore = publishedPageCache?.hasMore ?? false;
+  publishedPageCache = {
+    data: nextPublished,
+    fetchedAt: now,
+    hasMore: pubHasMore,
+    nextCursor: publishedPageCache?.nextCursor ?? null,
+  };
+  savePropertyEnvelopeToStorage(PUBLISHED_PROPERTIES_STORAGE_KEY, {
+    cachedAt: now,
+    hasMore: pubHasMore,
+    items: nextPublished,
+  });
+
+  emitToPropertyByIdSubscribers(normalized.id, normalized);
+  emitPropertyCacheUpdate({ type: 'upsert', property: normalized });
+}
+
+function removePropertyFromLocalCaches(cleanId: string): void {
+  const now = Date.now();
+  propertyByIdCache.set(cleanId, { data: null, fetchedAt: now });
+
+  const baseAdmin =
+    adminPageCache?.data ?? loadPropertyEnvelopeFromStorage(ADMIN_PROPERTIES_STORAGE_KEY).items;
+  const nextAdmin = baseAdmin.filter((p) => p.id !== cleanId);
+  const adminHasMore = adminPageCache?.hasMore ?? false;
+  adminPageCache = {
+    data: nextAdmin,
+    fetchedAt: now,
+    hasMore: adminHasMore,
+    nextCursor: adminPageCache?.nextCursor ?? null,
+  };
+  savePropertyEnvelopeToStorage(ADMIN_PROPERTIES_STORAGE_KEY, {
+    cachedAt: now,
+    hasMore: adminHasMore,
+    items: nextAdmin,
+  });
+
+  const basePublished =
+    publishedPageCache?.data ??
+    loadPropertyEnvelopeFromStorage(PUBLISHED_PROPERTIES_STORAGE_KEY).items;
+  const nextPublished = basePublished.filter((p) => p.id !== cleanId);
+  const pubHasMore = publishedPageCache?.hasMore ?? false;
+  publishedPageCache = {
+    data: nextPublished,
+    fetchedAt: now,
+    hasMore: pubHasMore,
+    nextCursor: publishedPageCache?.nextCursor ?? null,
+  };
+  savePropertyEnvelopeToStorage(PUBLISHED_PROPERTIES_STORAGE_KEY, {
+    cachedAt: now,
+    hasMore: pubHasMore,
+    items: nextPublished,
+  });
+
+  emitToPropertyByIdSubscribers(cleanId, null);
+  emitPropertyCacheUpdate({ type: 'delete', propertyId: cleanId });
+}
+
+let seoRevalidateTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSeoPropertyId: string | undefined;
+
+function notifyServerSeoRevalidation(propertyId?: string): void {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+  pendingSeoPropertyId = propertyId;
+  if (seoRevalidateTimer) {
+    clearTimeout(seoRevalidateTimer);
   }
+  seoRevalidateTimer = setTimeout(() => {
+    const targetId = pendingSeoPropertyId;
+    seoRevalidateTimer = null;
+    pendingSeoPropertyId = undefined;
+    void fetch('/api/seo/revalidate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(targetId ? { propertyId: targetId } : {}),
+    }).catch(() => {
+      // Non-blocking best-effort SEO cache & XML sitemap refresh
+    });
+  }, 1200);
+}
+
+export function invalidateListingCaches(propertyId?: string, revalidateSeo = false): void {
+  if (publishedPageCache) {
+    publishedPageCache.fetchedAt = 0;
+  }
+  if (adminPageCache) {
+    adminPageCache.fetchedAt = 0;
+  }
+  stampStorageEnvelopeStale(PUBLISHED_PROPERTIES_STORAGE_KEY);
+  stampStorageEnvelopeStale(ADMIN_PROPERTIES_STORAGE_KEY);
+
+  if (propertyId) {
+    const cleanId = sanitizeId(propertyId);
+    propertyByIdCache.delete(cleanId);
+    propertyByIdInFlight.delete(cleanId);
+    propertyMediaCache.delete(`${cleanId}::admin`);
+    propertyMediaCache.delete(`${cleanId}::public`);
+    propertyMediaInFlight.delete(`${cleanId}::admin`);
+    propertyMediaInFlight.delete(`${cleanId}::public`);
+    propertyUnitsCache.delete(`${cleanId}::admin`);
+    propertyUnitsCache.delete(`${cleanId}::public`);
+    propertyUnitsInFlight.delete(`${cleanId}::admin`);
+    propertyUnitsInFlight.delete(`${cleanId}::public`);
+  }
+
+  emitPropertyCacheUpdate({ type: 'invalidate', propertyId });
+  if (revalidateSeo) {
+    notifyServerSeoRevalidation(propertyId ? sanitizeId(propertyId) : undefined);
+  }
+}
+
+function invalidatePropertyCache(propertyId: string, revalidateSeo = false): void {
+  invalidateListingCaches(propertyId, revalidateSeo);
 }
 
 function invalidatePropertyUnitsCache(propertyId: string): void {
@@ -1009,65 +1503,401 @@ function normalizePropertyDoc(id: string, raw: PropertyRecord): PropertyRecord {
   };
 }
 
-export function subscribePublishedProperties(
-  callback: (properties: PropertyRecord[]) => void
-): () => void {
-  const path = 'properties';
-  if (
-    publishedPropertiesCache &&
-    Date.now() - publishedPropertiesCache.fetchedAt < READ_CACHE_TTL_MS
-  ) {
-    callback(publishedPropertiesCache.data);
-  }
+const propertyByIdListeners = new Map<string, Set<(property: PropertyRecord | null) => void>>();
 
-  const q = query(collection(db, path), where('publishStatus', '==', 'published'));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) =>
-        normalizePropertyDoc(d.id, d.data() as PropertyRecord)
-      );
-      publishedPropertiesCache = { data: items, fetchedAt: Date.now() };
-      callback(items);
-    },
-    (error) => {
-      if (isQuotaError(error)) {
-        console.warn('Firestore Quota Exceeded — falling back to sample portfolio seeds.');
-        const fallbackItems = SAMPLE_PORTFOLIO_SEEDS.map((s, idx) =>
-          normalizePropertyDoc(s.property.id || `sample-${idx + 1}`, s.property as PropertyRecord)
-        );
-        callback(fallbackItems);
-        return;
-      }
-      handleFirestoreError(error, OperationType.LIST, path);
-    }
-  );
+function emitToPropertyByIdSubscribers(
+  propertyId: string,
+  property: PropertyRecord | null
+): void {
+  const listeners = propertyByIdListeners.get(propertyId);
+  if (!listeners) return;
+  listeners.forEach((cb) => cb(property));
 }
 
-export function subscribeAllPropertiesAdmin(
-  callback: (properties: PropertyRecord[]) => void
-): () => void {
+export async function fetchPublishedPropertiesPage(options?: {
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData, DocumentData> | null;
+  forceRefresh?: boolean;
+}): Promise<PropertyPageResult> {
+  const pageSize = Math.max(1, Math.min(50, options?.pageSize ?? PROPERTIES_PAGE_SIZE));
+  const cursor = options?.cursor ?? null;
+  const forceRefresh = Boolean(options?.forceRefresh);
   const path = 'properties';
-  return onSnapshot(
-    collection(db, path),
-    (snapshot) => {
-      const items = snapshot.docs.map((d) =>
+  const now = Date.now();
+
+  if (!cursor && !forceRefresh) {
+    if (
+      publishedPageCache &&
+      publishedPageCache.fetchedAt > 0 &&
+      now - publishedPageCache.fetchedAt < READ_CACHE_TTL_MS
+    ) {
+      return {
+        items: publishedPageCache.data,
+        nextCursor: publishedPageCache.nextCursor,
+        hasMore: publishedPageCache.hasMore,
+        fromCache: true,
+        cachedAt: publishedPageCache.fetchedAt,
+        error: null,
+      };
+    }
+
+    const stored = loadPropertyEnvelopeFromStorage(PUBLISHED_PROPERTIES_STORAGE_KEY);
+    if (
+      stored.items.length > 0 &&
+      stored.cachedAt > 0 &&
+      now - stored.cachedAt < READ_CACHE_TTL_MS
+    ) {
+      publishedPageCache = {
+        data: stored.items,
+        fetchedAt: stored.cachedAt,
+        hasMore: stored.hasMore,
+        nextCursor: null,
+      };
+      seedPropertyByIdCacheFromList(stored.items, stored.cachedAt);
+      return {
+        items: stored.items,
+        nextCursor: null,
+        hasMore: stored.hasMore,
+        fromCache: true,
+        cachedAt: stored.cachedAt,
+        error: null,
+      };
+    }
+
+    if (now < firestoreQuotaCooldownUntil && lastQuotaUiError) {
+      const cached = getCachedPublishedProperties();
+      return {
+        items: cached,
+        nextCursor: null,
+        hasMore: false,
+        fromCache: true,
+        error: lastQuotaUiError,
+      };
+    }
+
+    if (publishedPageInFlight) {
+      return publishedPageInFlight;
+    }
+  }
+
+  const runFetch = async (): Promise<PropertyPageResult> => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const offlineErr = classifyFirestoreError(
+          new Error('Client is offline.'),
+          OperationType.LIST,
+          path
+        );
+        const cached = cursor ? [] : getCachedPublishedProperties();
+        return {
+          items: cached,
+          nextCursor: cursor,
+          hasMore: Boolean(cursor),
+          fromCache: true,
+          error: offlineErr,
+        };
+      }
+
+      const constraints = [
+        where('publishStatus', '==', 'published'),
+        limit(pageSize),
+        ...(cursor ? [startAfter(cursor)] : []),
+      ];
+      const q = query(collection(db, path), ...constraints);
+      const snap = await getDocs(q);
+
+      const items = snap.docs.map((d) =>
         normalizePropertyDoc(d.id, d.data() as PropertyRecord)
       );
-      callback(items);
-    },
-    (error) => {
-      if (isQuotaError(error)) {
-        console.warn('Firestore Quota Exceeded — falling back to sample portfolio seeds for admin.');
-        const fallbackItems = SAMPLE_PORTFOLIO_SEEDS.map((s, idx) =>
-          normalizePropertyDoc(s.property.id || `sample-${idx + 1}`, s.property as PropertyRecord)
-        );
-        callback(fallbackItems);
-        return;
+
+      // Avoid treating an empty cold local persistence snapshot while offline as authoritative empty DB
+      if (!cursor && items.length === 0 && snap.metadata.fromCache) {
+        const stored = getCachedPublishedProperties();
+        if (stored.length > 0) {
+          return {
+            items: stored,
+            nextCursor: null,
+            hasMore: false,
+            fromCache: true,
+            error: classifyFirestoreError(
+              new Error('Client is offline or using stale offline cache.'),
+              OperationType.LIST,
+              path
+            ),
+          };
+        }
       }
-      handleFirestoreError(error, OperationType.LIST, path);
+
+      firestoreQuotaCooldownUntil = 0;
+      lastQuotaUiError = null;
+      const fetchedAt = Date.now();
+      const nextCursor =
+        snap.docs.length === pageSize ? snap.docs[snap.docs.length - 1] : null;
+      const hasMore = snap.docs.length === pageSize;
+
+      if (!cursor) {
+        publishedPageCache = {
+          data: items,
+          fetchedAt,
+          hasMore,
+          nextCursor,
+        };
+        savePropertyEnvelopeToStorage(PUBLISHED_PROPERTIES_STORAGE_KEY, {
+          cachedAt: fetchedAt,
+          hasMore,
+          items,
+        });
+      } else {
+        const existing = publishedPageCache?.data ?? [];
+        const existingIds = new Set(existing.map((p) => p.id));
+        const merged = [...existing, ...items.filter((p) => !existingIds.has(p.id))];
+        publishedPageCache = {
+          data: merged,
+          fetchedAt,
+          hasMore,
+          nextCursor,
+        };
+        savePropertyEnvelopeToStorage(PUBLISHED_PROPERTIES_STORAGE_KEY, {
+          cachedAt: fetchedAt,
+          hasMore,
+          items: merged,
+        });
+      }
+
+      seedPropertyByIdCacheFromList(items, fetchedAt);
+      items.forEach((item) => emitToPropertyByIdSubscribers(item.id, item));
+
+      return {
+        items,
+        nextCursor,
+        hasMore,
+        fromCache: snap.metadata.fromCache,
+        cachedAt: fetchedAt,
+        error: null,
+      };
+    } catch (error) {
+      const uiError = classifyFirestoreError(error, OperationType.LIST, path);
+      if (uiError.kind === 'quota-exceeded') {
+        firestoreQuotaCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
+        lastQuotaUiError = uiError;
+      }
+      console.warn('Firestore published properties read error:', uiError.message);
+      const cached = cursor ? [] : getCachedPublishedProperties();
+      return {
+        items: cached,
+        nextCursor: cursor,
+        hasMore: Boolean(cursor),
+        fromCache: cached.length > 0,
+        error: uiError,
+      };
+    } finally {
+      if (!cursor) {
+        publishedPageInFlight = null;
+      }
     }
-  );
+  };
+
+  if (!cursor) {
+    publishedPageInFlight = runFetch();
+    return publishedPageInFlight;
+  }
+  return runFetch();
+}
+
+export async function fetchAdminPropertiesPage(options?: {
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData, DocumentData> | null;
+  forceRefresh?: boolean;
+}): Promise<PropertyPageResult> {
+  const pageSize = Math.max(1, Math.min(50, options?.pageSize ?? PROPERTIES_PAGE_SIZE));
+  const cursor = options?.cursor ?? null;
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const path = 'properties';
+  const now = Date.now();
+
+  if (!cursor && !forceRefresh) {
+    if (
+      adminPageCache &&
+      adminPageCache.fetchedAt > 0 &&
+      now - adminPageCache.fetchedAt < READ_CACHE_TTL_MS
+    ) {
+      return {
+        items: adminPageCache.data,
+        nextCursor: adminPageCache.nextCursor,
+        hasMore: adminPageCache.hasMore,
+        fromCache: true,
+        cachedAt: adminPageCache.fetchedAt,
+        error: null,
+      };
+    }
+
+    const stored = loadPropertyEnvelopeFromStorage(ADMIN_PROPERTIES_STORAGE_KEY);
+    if (
+      stored.items.length > 0 &&
+      stored.cachedAt > 0 &&
+      now - stored.cachedAt < READ_CACHE_TTL_MS
+    ) {
+      adminPageCache = {
+        data: stored.items,
+        fetchedAt: stored.cachedAt,
+        hasMore: stored.hasMore,
+        nextCursor: null,
+      };
+      seedPropertyByIdCacheFromList(stored.items, stored.cachedAt);
+      return {
+        items: stored.items,
+        nextCursor: null,
+        hasMore: stored.hasMore,
+        fromCache: true,
+        cachedAt: stored.cachedAt,
+        error: null,
+      };
+    }
+
+    if (now < firestoreQuotaCooldownUntil && lastQuotaUiError) {
+      const cached = getCachedAdminProperties();
+      return {
+        items: cached,
+        nextCursor: null,
+        hasMore: false,
+        fromCache: true,
+        error: lastQuotaUiError,
+      };
+    }
+
+    if (adminPageInFlight) {
+      return adminPageInFlight;
+    }
+  }
+
+  const runFetch = async (): Promise<PropertyPageResult> => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const offlineErr = classifyFirestoreError(
+          new Error('Client is offline.'),
+          OperationType.LIST,
+          path
+        );
+        const cached = cursor ? [] : getCachedAdminProperties();
+        return {
+          items: cached,
+          nextCursor: cursor,
+          hasMore: Boolean(cursor),
+          fromCache: true,
+          error: offlineErr,
+        };
+      }
+
+      const q = query(
+        collection(db, path),
+        orderBy(documentId()),
+        limit(pageSize),
+        ...(cursor ? [startAfter(cursor)] : [])
+      );
+      const snap = await getDocs(q);
+      const items = snap.docs.map((d) =>
+        normalizePropertyDoc(d.id, d.data() as PropertyRecord)
+      );
+
+      if (!cursor && items.length === 0 && snap.metadata.fromCache) {
+        const stored = getCachedAdminProperties();
+        if (stored.length > 0) {
+          return {
+            items: stored,
+            nextCursor: null,
+            hasMore: false,
+            fromCache: true,
+            error: classifyFirestoreError(
+              new Error('Client is offline or using stale offline cache.'),
+              OperationType.LIST,
+              path
+            ),
+          };
+        }
+      }
+
+      firestoreQuotaCooldownUntil = 0;
+      lastQuotaUiError = null;
+      const fetchedAt = Date.now();
+      const nextCursor =
+        snap.docs.length === pageSize ? snap.docs[snap.docs.length - 1] : null;
+      const hasMore = snap.docs.length === pageSize;
+
+      const mergedAdmin = !cursor
+        ? items
+        : (() => {
+            const existing = adminPageCache?.data ?? [];
+            const existingIds = new Set(existing.map((p) => p.id));
+            return [...existing, ...items.filter((p) => !existingIds.has(p.id))];
+          })();
+
+      adminPageCache = {
+        data: mergedAdmin,
+        fetchedAt,
+        hasMore,
+        nextCursor,
+      };
+      savePropertyEnvelopeToStorage(ADMIN_PROPERTIES_STORAGE_KEY, {
+        cachedAt: fetchedAt,
+        hasMore,
+        items: mergedAdmin,
+      });
+
+      const publishedSubset = mergedAdmin.filter(
+        (p) => p.publishStatus === 'published'
+      );
+      if (publishedSubset.length > 0 || !hasMore) {
+        publishedPageCache = {
+          data: publishedSubset,
+          fetchedAt,
+          hasMore,
+          nextCursor: null,
+        };
+        savePropertyEnvelopeToStorage(PUBLISHED_PROPERTIES_STORAGE_KEY, {
+          cachedAt: fetchedAt,
+          hasMore,
+          items: publishedSubset,
+        });
+      }
+
+      seedPropertyByIdCacheFromList(items, fetchedAt);
+      items.forEach((item) => emitToPropertyByIdSubscribers(item.id, item));
+
+      return {
+        items,
+        nextCursor,
+        hasMore,
+        fromCache: snap.metadata.fromCache,
+        cachedAt: fetchedAt,
+        error: null,
+      };
+    } catch (error) {
+      const uiError = classifyFirestoreError(error, OperationType.LIST, path);
+      if (uiError.kind === 'quota-exceeded') {
+        firestoreQuotaCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
+        lastQuotaUiError = uiError;
+      }
+      console.warn('Firestore admin properties read error:', uiError.message);
+      const cached = cursor ? [] : getCachedAdminProperties();
+      return {
+        items: cached,
+        nextCursor: cursor,
+        hasMore: Boolean(cursor),
+        fromCache: cached.length > 0,
+        error: uiError,
+      };
+    } finally {
+      if (!cursor) {
+        adminPageInFlight = null;
+      }
+    }
+  };
+
+  if (!cursor) {
+    adminPageInFlight = runFetch();
+    return adminPageInFlight;
+  }
+  return runFetch();
 }
 
 export async function fetchPropertyMedia(
@@ -1103,10 +1933,21 @@ export async function fetchPropertyMedia(
       propertyMediaCache.set(cacheKey, { data: items, fetchedAt: Date.now() });
       return items;
     } catch (error) {
+      if (isQuotaError(error)) {
+        firestoreQuotaCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
+        lastQuotaUiError = classifyFirestoreError(error, OperationType.LIST, path);
+      }
+      if (cached && cached.data.length > 0) {
+        console.warn('Firestore media read failed — returning previously cached media.', error);
+        return cached.data;
+      }
       if (isQuotaError(error) || isOfflineOrUnavailableError(error)) {
-        console.warn('Firestore media read bypassed (quota/offline) — using cached or sample media.');
-        if (cached) return cached.data;
-        return getSampleMediaFallback(cleanPropertyId);
+        throw new Error(
+          formatFirestoreErrorMessage(
+            error,
+            'Unable to load property media from Firestore.'
+          )
+        );
       }
       handleFirestoreError(error, OperationType.LIST, path);
     } finally {
@@ -1215,6 +2056,24 @@ export async function fetchPropertyById(
     return cached.data;
   }
 
+  if (!options?.forceRefresh) {
+    const cachedFromList =
+      getCachedAdminProperties().find((p) => p.id === cleanPropertyId) ??
+      getCachedPublishedProperties().find((p) => p.id === cleanPropertyId) ??
+      null;
+    if (cachedFromList) {
+      propertyByIdCache.set(cleanPropertyId, { data: cachedFromList, fetchedAt: Date.now() });
+      return cachedFromList;
+    }
+  }
+
+  if (!options?.forceRefresh && Date.now() < firestoreQuotaCooldownUntil) {
+    if (cached?.data) return cached.data;
+    if (lastQuotaUiError) {
+      throw new Error(lastQuotaUiError.message);
+    }
+  }
+
   const existingPromise = propertyByIdInFlight.get(cleanPropertyId);
   if (existingPromise) {
     return existingPromise;
@@ -1229,10 +2088,20 @@ export async function fetchPropertyById(
       propertyByIdCache.set(cleanPropertyId, { data: record, fetchedAt: Date.now() });
       return record;
     } catch (error) {
+      if (isQuotaError(error)) {
+        firestoreQuotaCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
+        lastQuotaUiError = classifyFirestoreError(error, OperationType.GET, path);
+      }
+      if (cached?.data) {
+        return cached.data;
+      }
       if (isQuotaError(error) || isOfflineOrUnavailableError(error)) {
-        console.warn('Firestore property fetch bypassed (quota/offline) — using fallback.');
-        if (cached) return cached.data;
-        return getSamplePropertyFallback(cleanPropertyId);
+        throw new Error(
+          formatFirestoreErrorMessage(
+            error,
+            'Unable to load property from Firestore.'
+          )
+        );
       }
       handleFirestoreError(error, OperationType.GET, path);
     } finally {
@@ -1249,30 +2118,35 @@ export function subscribePropertyById(
   callback: (property: PropertyRecord | null) => void
 ): () => void {
   const cleanPropertyId = sanitizeId(propertyId);
-  const path = `properties/${cleanPropertyId}`;
-  return onSnapshot(
-    doc(db, 'properties', cleanPropertyId),
-    (snap) => {
-      const record = snap.exists()
-        ? normalizePropertyDoc(snap.id, snap.data() as PropertyRecord)
-        : null;
-      propertyByIdCache.set(cleanPropertyId, { data: record, fetchedAt: Date.now() });
-      callback(record);
-    },
-    (error) => {
-      if (isQuotaError(error) || isOfflineOrUnavailableError(error)) {
-        console.warn('Firestore property subscription paused (quota/offline) — using fallback.');
-        const fallback =
-          propertyByIdCache.get(cleanPropertyId)?.data ??
-          getSamplePropertyFallback(cleanPropertyId);
-        if (fallback) {
-          callback(fallback);
-        }
-        return;
+  let set = propertyByIdListeners.get(cleanPropertyId);
+  if (!set) {
+    set = new Set();
+    propertyByIdListeners.set(cleanPropertyId, set);
+  }
+  set.add(callback);
+
+  // Use cached/shared collection listener data instead of opening a duplicate per-document onSnapshot listener
+  const cached = propertyByIdCache.get(cleanPropertyId);
+  if (cached?.data) {
+    callback(cached.data);
+  } else {
+    void fetchPropertyById(cleanPropertyId).then((record) => {
+      if (propertyByIdListeners.get(cleanPropertyId)?.has(callback)) {
+        callback(record);
       }
-      handleFirestoreError(error, OperationType.GET, path);
+    }).catch(() => {
+      // Handled inside fetchPropertyById
+    });
+  }
+
+  return () => {
+    const currentSet = propertyByIdListeners.get(cleanPropertyId);
+    if (!currentSet) return;
+    currentSet.delete(callback);
+    if (currentSet.size === 0) {
+      propertyByIdListeners.delete(cleanPropertyId);
     }
-  );
+  };
 }
 
 export async function fetchPropertyUnits(
@@ -1326,26 +2200,39 @@ export function subscribePropertyUnits(
   callback: (units: Partial<PropertyUnitItem>[]) => void
 ): () => void {
   const cleanPropertyId = sanitizeId(propertyId);
-  const path = `properties/${cleanPropertyId}/units`;
   const cacheKey = `${cleanPropertyId}::${isAdmin ? 'admin' : 'public'}`;
-  const ref = collection(db, 'properties', cleanPropertyId, 'units');
-  const q = isAdmin ? ref : query(ref, where('publishStatus', '==', 'published'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const units = snap.docs.map((d) => mapPropertyUnitDoc(d, cleanPropertyId));
-      propertyUnitsCache.set(cacheKey, { data: units, fetchedAt: Date.now() });
-      callback(units);
-    },
-    (error) => {
-      if (isQuotaError(error) || isOfflineOrUnavailableError(error)) {
-        console.warn('Firestore units subscription paused (quota/offline) — using cached/empty units.');
-        callback(propertyUnitsCache.get(cacheKey)?.data ?? []);
-        return;
-      }
-      handleFirestoreError(error, OperationType.LIST, path);
+  let active = true;
+
+  const cached = propertyUnitsCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < READ_CACHE_TTL_MS) {
+    callback(cached.data);
+  } else {
+    void fetchPropertyUnits(cleanPropertyId, isAdmin)
+      .then((units) => {
+        if (active) callback(units);
+      })
+      .catch(() => {
+        if (active) callback(propertyUnitsCache.get(cacheKey)?.data ?? []);
+      });
+  }
+
+  const unsubCache = subscribePropertyCacheUpdates((event) => {
+    if (!active) return;
+    if (event.type === 'invalidate' && event.propertyId === cleanPropertyId) {
+      void fetchPropertyUnits(cleanPropertyId, isAdmin, { forceRefresh: true })
+        .then((units) => {
+          if (active) callback(units);
+        })
+        .catch(() => {
+          // Keep existing cached units on transient error
+        });
     }
-  );
+  });
+
+  return () => {
+    active = false;
+    unsubCache();
+  };
 }
 
 export async function syncCostSheetUnitsBatch(params: {
@@ -2046,98 +2933,52 @@ export async function savePropertyWithMedia(
   const path = `properties/${propertyId}`;
 
   try {
-    const coverBudget = FIELD_LIMITS.COVER_IMAGE_MAX - 8000;
-    const fittedCoverImage =
-      property.coverImage &&
-      property.coverImage.startsWith('data:') &&
-      property.coverImage.length > FIELD_LIMITS.COVER_IMAGE_MAX
-        ? await fitDataUrlToMaxLength(property.coverImage, 1600, coverBudget)
-        : property.coverImage;
+    // Separate property metadata from image binaries: upload inline images to Firebase Storage
+    // and store compact HTTPS download URLs inside Firestore.
+    const uploadedAssets = await uploadPropertyAssetsToStorage({
+      propertyId,
+      coverImage: property.coverImage,
+      flatConfigs: (property.flatConfigs || []).slice(0, FIELD_LIMITS.FLAT_CONFIGS_MAX),
+      mediaItems: mediaItems.slice(0, 24),
+    });
 
-    // Keep inline flatConfig plan URLs crisp while fitting safely within the 420KB Firestore doc inline budget
-    const rawConfigs = (property.flatConfigs || []).slice(0, FIELD_LIMITS.FLAT_CONFIGS_MAX);
-    const planFields = [
-      'floorPlanUrl',
-      'groundFloorPlanUrl',
-      'firstFloorPlanUrl',
-      'secondFloorPlanUrl',
-    ] as const;
-    const inlinePlanUrls: string[] = [];
-    for (const cfg of rawConfigs) {
-      for (const field of planFields) {
-        const val = cfg[field];
-        if (typeof val === 'string' && val.startsWith('data:')) {
-          inlinePlanUrls.push(val);
-        }
-      }
-    }
-    const totalInlineChars = inlinePlanUrls.reduce((sum, u) => sum + u.length, 0);
-    const perInlineCap =
-      inlinePlanUrls.length > 0 && totalInlineChars > 410000
-        ? Math.min(
-            coverBudget,
-            Math.max(55000, Math.floor(390000 / inlinePlanUrls.length))
-          )
-        : coverBudget;
-
-    const fittedFlatConfigs = await Promise.all(
-      rawConfigs.map(async (cfg) => {
-        const nextCfg = { ...cfg };
-        for (const field of planFields) {
-          const val = nextCfg[field];
-          if (typeof val === 'string' && val.startsWith('data:') && val.length > perInlineCap) {
-            nextCfg[field] = await fitDataUrlToMaxLength(val, 1080, perInlineCap);
-          }
-        }
-        return nextCfg;
-      })
-    );
-
-    const mediaBudget = FIELD_LIMITS.MEDIA_IMAGE_MAX - 8000;
-    const fittedMediaItems = await Promise.all(
-      mediaItems.slice(0, 24).map(async (item) => {
-        if (
-          item.imageUrl &&
-          item.imageUrl.startsWith('data:') &&
-          item.imageUrl.length > FIELD_LIMITS.MEDIA_IMAGE_MAX
-        ) {
-          const isFloorPlan = item.category === 'floor_plan';
-          return {
-            ...item,
-            imageUrl: await fitDataUrlToMaxLength(
-              item.imageUrl,
-              isFloorPlan ? 2400 : 1800,
-              mediaBudget,
-              isFloorPlan ? { minWidth: 1400, minQuality: 0.7 } : undefined
-            ),
-          };
-        }
-        return item;
-      })
-    );
+    const resolvedCoverImage = uploadedAssets.coverImage;
+    const resolvedFlatConfigs = uploadedAssets.flatConfigs;
+    const resolvedMediaItems = uploadedAssets.mediaItems;
 
     const batch = writeBatch(db);
     const propRef = doc(db, 'properties', propertyId);
-    const livePropSnap = await getDoc(propRef);
-    const livePropData = livePropSnap.exists()
-      ? (livePropSnap.data() as Record<string, unknown>)
-      : undefined;
+    const hasValidExistingMeta =
+      Boolean(existingRecord?.createdBy) &&
+      Boolean(existingRecord?.createdAt) &&
+      typeof (existingRecord?.createdAt as { toMillis?: unknown })?.toMillis === 'function';
 
-    const resolvedCreatedBy = livePropSnap.exists()
-      ? typeof livePropData?.createdBy === 'string' && livePropData.createdBy
-        ? livePropData.createdBy
-        : existingRecord?.createdBy
-      : undefined;
-    const resolvedCreatedAt = livePropSnap.exists()
-      ? (livePropData?.createdAt ?? existingRecord?.createdAt)
-      : undefined;
+    let livePropExists = Boolean(existingRecord);
+    let resolvedCreatedBy = existingRecord?.createdBy;
+    let resolvedCreatedAt = existingRecord?.createdAt;
+
+    if (!hasValidExistingMeta) {
+      const livePropSnap = await getDoc(propRef);
+      livePropExists = livePropSnap.exists();
+      const livePropData = livePropSnap.exists()
+        ? (livePropSnap.data() as Record<string, unknown>)
+        : undefined;
+      resolvedCreatedBy = livePropSnap.exists()
+        ? typeof livePropData?.createdBy === 'string' && livePropData.createdBy
+          ? livePropData.createdBy
+          : existingRecord?.createdBy
+        : undefined;
+      resolvedCreatedAt = livePropSnap.exists()
+        ? (livePropData?.createdAt ?? existingRecord?.createdAt)
+        : undefined;
+    }
 
     const sanitizedProp = sanitizePropertyPayload(
       {
         ...property,
         id: propertyId,
-        coverImage: fittedCoverImage,
-        flatConfigs: fittedFlatConfigs,
+        coverImage: resolvedCoverImage,
+        flatConfigs: resolvedFlatConfigs,
       },
       uid,
       resolvedCreatedBy,
@@ -2146,7 +2987,7 @@ export async function savePropertyWithMedia(
 
     batch.set(propRef, sanitizedProp);
 
-    const nextMediaEntries = fittedMediaItems
+    const nextMediaEntries = resolvedMediaItems
       .filter((item) => Boolean(item.imageUrl) && item.imageUrl.length <= FIELD_LIMITS.MEDIA_IMAGE_MAX)
       .map((item, idx) => ({
         item,
@@ -2167,7 +3008,7 @@ export async function savePropertyWithMedia(
     }
 
     const existingMediaById = new Map<string, QueryDocumentSnapshot<DocumentData, DocumentData>>();
-    if (livePropSnap.exists() || existingRecord) {
+    if (livePropExists) {
       const existingMediaSnap = await getDocs(collection(db, 'properties', propertyId, 'media'));
       existingMediaSnap.docs.forEach((mDoc) => {
         existingMediaById.set(mDoc.id, mDoc);
@@ -2227,7 +3068,17 @@ export async function savePropertyWithMedia(
     });
 
     await batch.commit();
-    invalidatePropertyCache(propertyId, true);
+    upsertPropertyInLocalCaches({
+      ...property,
+      id: propertyId,
+      publishStatus: resolvedPublishStatus,
+      coverImage: resolvedCoverImage,
+      flatConfigs: resolvedFlatConfigs,
+      createdBy: resolvedCreatedBy || uid,
+      createdAt: resolvedCreatedAt,
+      updatedAt: Date.now(),
+    });
+    invalidateListingCaches(propertyId, true);
     return propertyId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -2255,7 +3106,13 @@ export async function updatePropertyPublishStatus(
     });
 
     await batch.commit();
-    invalidatePropertyCache(propertyId, true);
+    const cachedExisting =
+      propertyByIdCache.get(propertyId)?.data ??
+      getCachedAdminProperties().find((p) => p.id === propertyId);
+    if (cachedExisting) {
+      upsertPropertyInLocalCaches({ ...cachedExisting, publishStatus, updatedAt: Date.now() });
+    }
+    invalidateListingCaches(propertyId, true);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2272,7 +3129,13 @@ export async function updatePropertyReraId(
       reraId: clean ? clean : deleteField(),
       updatedAt: serverTimestamp(),
     });
-    invalidatePropertyCache(propertyId, true);
+    const cachedExisting =
+      propertyByIdCache.get(propertyId)?.data ??
+      getCachedAdminProperties().find((p) => p.id === propertyId);
+    if (cachedExisting) {
+      upsertPropertyInLocalCaches({ ...cachedExisting, reraId: clean || '', updatedAt: Date.now() });
+    }
+    invalidateListingCaches(propertyId, true);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2290,7 +3153,21 @@ export async function updatePropertyMicrositeConfig(
       'costSheet.microsite': cleanConfig ? cleanConfig : deleteField(),
       updatedAt: serverTimestamp(),
     });
-    invalidatePropertyCache(cleanId, true);
+    const cachedExisting =
+      propertyByIdCache.get(cleanId)?.data ??
+      getCachedAdminProperties().find((p) => p.id === cleanId);
+    if (cachedExisting) {
+      upsertPropertyInLocalCaches({
+        ...cachedExisting,
+        microsite: cleanConfig,
+        costSheet: {
+          ...cachedExisting.costSheet,
+          microsite: cleanConfig,
+        },
+        updatedAt: Date.now(),
+      });
+    }
+    invalidateListingCaches(cleanId, true);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2307,20 +3184,22 @@ export async function updatePropertyCoverImage(params: {
   const cleanPropertyId = sanitizeId(params.propertyId);
   const path = `properties/${cleanPropertyId}`;
   try {
-    const coverBudget = FIELD_LIMITS.COVER_IMAGE_MAX - 8000;
-    const fittedCover =
-      params.coverImage &&
-      params.coverImage.startsWith('data:') &&
-      params.coverImage.length > FIELD_LIMITS.COVER_IMAGE_MAX
-        ? await fitDataUrlToMaxLength(params.coverImage, 1600, coverBudget)
-        : params.coverImage;
+    const resolvedCover = isDataImageUrl(params.coverImage)
+      ? await uploadImageDataUrlToStorage({
+          propertyId: cleanPropertyId,
+          folder: 'cover',
+          nameHint: params.addToMediaTitle || 'cover-elevation',
+          dataUrl: params.coverImage,
+          maxDimension: 1800,
+        })
+      : params.coverImage;
 
-    if (!fittedCover || fittedCover.length > FIELD_LIMITS.COVER_IMAGE_MAX) {
-      throw new Error('Cover image exceeds Firestore size limit after optimization.');
+    if (!resolvedCover || resolvedCover.length > FIELD_LIMITS.COVER_IMAGE_MAX) {
+      throw new Error('Cover image URL is empty or exceeds Firestore field limit.');
     }
 
     await updateDoc(doc(db, 'properties', cleanPropertyId), {
-      coverImage: fittedCover,
+      coverImage: resolvedCover,
       updatedAt: serverTimestamp(),
     });
 
@@ -2338,7 +3217,7 @@ export async function updatePropertyCoverImage(params: {
         publishStatus: validPublishStatus,
         category: 'elevation',
         title: clampString(params.addToMediaTitle, FIELD_LIMITS.MEDIA_TITLE_MAX, 'Cover Elevation'),
-        imageUrl: fittedCover,
+        imageUrl: resolvedCover,
         sortOrder: 0,
         createdBy: params.uid,
         createdAt: serverTimestamp(),
@@ -2352,8 +3231,18 @@ export async function updatePropertyCoverImage(params: {
       await setDoc(mediaRef, mediaDoc);
     }
 
-    invalidatePropertyCache(cleanPropertyId, true);
-    return fittedCover;
+    const cachedExisting =
+      propertyByIdCache.get(cleanPropertyId)?.data ??
+      getCachedAdminProperties().find((p) => p.id === cleanPropertyId);
+    if (cachedExisting) {
+      upsertPropertyInLocalCaches({
+        ...cachedExisting,
+        coverImage: resolvedCover,
+        updatedAt: Date.now(),
+      });
+    }
+    invalidateListingCaches(cleanPropertyId, true);
+    return resolvedCover;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2373,151 +3262,141 @@ export async function updatePropertyFlatConfigs(
       'secondFloorPlanUrl',
     ] as const;
     const rawConfigs = flatConfigs.slice(0, FIELD_LIMITS.FLAT_CONFIGS_MAX);
-    const inlineUrls: string[] = [];
-    for (const cfg of rawConfigs) {
+    const uploadedConfigs = (
+      await uploadPropertyAssetsToStorage({
+        propertyId: cleanPropertyId,
+        flatConfigs: rawConfigs,
+      })
+    ).flatConfigs;
+
+    const sanitizedConfigs = uploadedConfigs.map((f, idx) => {
+      const fittedUrls: Partial<Record<(typeof planFields)[number], string>> = {};
       for (const field of planFields) {
-        const val = cfg[field];
-        if (typeof val === 'string' && val.startsWith('data:')) {
-          inlineUrls.push(val);
+        const val = f[field];
+        if (typeof val === 'string' && val && val.length <= FIELD_LIMITS.COVER_IMAGE_MAX) {
+          fittedUrls[field] = val;
         }
       }
-    }
-    const coverBudget = FIELD_LIMITS.COVER_IMAGE_MAX - 8000;
-    const totalChars = inlineUrls.reduce((sum, u) => sum + u.length, 0);
-    const perCap =
-      inlineUrls.length > 0 && totalChars > 410000
-        ? Math.min(coverBudget, Math.max(55000, Math.floor(390000 / inlineUrls.length)))
-        : coverBudget;
 
-    let remainingBudget = 420000;
-    const sanitizedConfigs = await Promise.all(
-      rawConfigs.map(async (f, idx) => {
-        const fittedUrls: Partial<Record<(typeof planFields)[number], string>> = {};
-        for (const field of planFields) {
-          let val = f[field];
-          if (typeof val === 'string' && val.startsWith('data:')) {
-            if (val.length > perCap) {
-              val = await fitDataUrlToMaxLength(val, 1080, perCap);
-            }
-            if (val.length <= FIELD_LIMITS.COVER_IMAGE_MAX && remainingBudget - val.length >= 0) {
-              remainingBudget -= val.length;
-              fittedUrls[field] = val;
-            }
-          } else if (typeof val === 'string' && val && val.length <= FIELD_LIMITS.COVER_IMAGE_MAX) {
-            fittedUrls[field] = val;
-          }
-        }
-
-        const rooms = Array.isArray(f.carpetAreaRooms)
-          ? f.carpetAreaRooms
-              .slice(0, 25)
-              .map((r) => ({
-                room: clampString(r.room, 60, 'Room'),
-                dimensions: clampString(r.dimensions, 40, ''),
-                areaSqFt: Math.max(0, Math.round(Number(r.areaSqFt) || 0)),
-              }))
-              .filter((r) => r.areaSqFt > 0)
+      const rooms = Array.isArray(f.carpetAreaRooms)
+        ? f.carpetAreaRooms
+            .slice(0, 25)
+            .map((r) => ({
+              room: clampString(r.room, 60, 'Room'),
+              dimensions: clampString(r.dimensions, 40, ''),
+              areaSqFt: Math.max(0, Math.round(Number(r.areaSqFt) || 0)),
+            }))
+            .filter((r) => r.areaSqFt > 0)
+        : undefined;
+      const source =
+        f.carpetAreaSource === 'floor_plan_dimensions' ||
+        f.carpetAreaSource === 'brochure_stated' ||
+        f.carpetAreaSource === 'estimated'
+          ? f.carpetAreaSource
           : undefined;
-        const source =
-          f.carpetAreaSource === 'floor_plan_dimensions' ||
-          f.carpetAreaSource === 'brochure_stated' ||
-          f.carpetAreaSource === 'estimated'
-            ? f.carpetAreaSource
-            : undefined;
 
-        return {
-          id: sanitizeId(f.id || `unit-${idx + 1}`),
-          label: clampString(f.label, FIELD_LIMITS.FLAT_LABEL_MAX, `Unit ${idx + 1}`),
-          bhk: clampString(f.bhk, 30, '2 BHK'),
-          carpetAreaSqFt: Math.max(0, Math.round(Number(f.carpetAreaSqFt) || 0)),
-          superBuiltUpSqFt: Math.max(0, Math.round(Number(f.superBuiltUpSqFt) || 0)),
-          facing: clampString(f.facing, 40, 'East'),
-          bathrooms: Math.max(0, Number(f.bathrooms) || 0),
-          balconies: Math.max(0, Number(f.balconies) || 0),
-          basePrice: Math.max(0, Number(f.basePrice) || 0),
-          allInclusivePrice: Math.max(0, Number(f.allInclusivePrice) || 0),
-          priceFormatted: clampString(f.priceFormatted, 50, 'On Request'),
-          ...(fittedUrls.floorPlanUrl ? { floorPlanUrl: fittedUrls.floorPlanUrl } : {}),
-          ...(f.floorPlanGroup?.trim()
-            ? { floorPlanGroup: clampString(f.floorPlanGroup, 80) }
-            : {}),
-          ...(f.unitSeries?.trim() ? { unitSeries: clampString(f.unitSeries, 80) } : {}),
-          ...(f.villaType?.trim() ? { villaType: clampString(f.villaType, 30) } : {}),
-          ...(typeof f.hasMaidRoom === 'boolean' ? { hasMaidRoom: f.hasMaidRoom } : {}),
-          ...(typeof f.hasHomeTheater === 'boolean'
-            ? { hasHomeTheater: f.hasHomeTheater }
-            : {}),
-          ...(fittedUrls.groundFloorPlanUrl
-            ? { groundFloorPlanUrl: fittedUrls.groundFloorPlanUrl }
-            : {}),
-          ...(fittedUrls.firstFloorPlanUrl
-            ? { firstFloorPlanUrl: fittedUrls.firstFloorPlanUrl }
-            : {}),
-          ...(fittedUrls.secondFloorPlanUrl
-            ? { secondFloorPlanUrl: fittedUrls.secondFloorPlanUrl }
-            : {}),
-          ...(f.plotSizeSqYards !== undefined &&
-          Number.isFinite(Number(f.plotSizeSqYards)) &&
-          Number(f.plotSizeSqYards) > 0
-            ? { plotSizeSqYards: Math.round(Number(f.plotSizeSqYards)) }
-            : {}),
-          ...(typeof f.isCornerUnit === 'boolean' ? { isCornerUnit: f.isCornerUnit } : {}),
-          ...(f.roadWidthFt !== undefined &&
-          Number.isFinite(Number(f.roadWidthFt)) &&
-          Number(f.roadWidthFt) > 0
-            ? { roadWidthFt: Math.round(Number(f.roadWidthFt)) }
-            : {}),
-          ...(rooms && rooms.length > 0 ? { carpetAreaRooms: rooms } : {}),
-          ...(source ? { carpetAreaSource: source } : {}),
-          ...(f.layoutAnalysis && f.layoutAnalysis.summary
-            ? {
-                layoutAnalysis: {
-                  summary: String(f.layoutAnalysis.summary || '').trim().slice(0, 900),
-                  idealBuyerFit: String(f.layoutAnalysis.idealBuyerFit || '').trim().slice(0, 420),
-                  efficiencyVerdict: String(f.layoutAnalysis.efficiencyVerdict || '').trim().slice(0, 420),
-                  strengths: Array.isArray(f.layoutAnalysis.strengths)
-                    ? f.layoutAnalysis.strengths.slice(0, 8).map((p) => ({
-                        title: String(p.title || '').trim().slice(0, 120),
-                        detail: String(p.detail || '').trim().slice(0, 500),
-                        category: p.category || 'Space Efficiency',
-                      }))
-                    : [],
-                  limitations: Array.isArray(f.layoutAnalysis.limitations)
-                    ? f.layoutAnalysis.limitations.slice(0, 8).map((p) => ({
-                        title: String(p.title || '').trim().slice(0, 120),
-                        detail: String(p.detail || '').trim().slice(0, 500),
-                        category: p.category || 'Space Efficiency',
-                      }))
-                    : [],
-                  practicalTips: Array.isArray(f.layoutAnalysis.practicalTips)
-                    ? f.layoutAnalysis.practicalTips
-                        .map((t) => String(t || '').trim().slice(0, 360))
-                        .filter(Boolean)
-                        .slice(0, 5)
-                    : [],
-                  vastuAndOrientationNote: String(f.layoutAnalysis.vastuAndOrientationNote || '')
-                    .trim()
-                    .slice(0, 600),
-                  analysisMode:
-                    f.layoutAnalysis.analysisMode === 'vision_and_specs'
-                      ? ('vision_and_specs' as const)
-                      : ('specs_only' as const),
-                  analyzedAt:
-                    typeof f.layoutAnalysis.analyzedAt === 'string'
-                      ? f.layoutAnalysis.analyzedAt.slice(0, 40)
-                      : new Date().toISOString(),
-                },
-              }
-            : {}),
-        };
-      })
-    );
+      return {
+        id: sanitizeId(f.id || `unit-${idx + 1}`),
+        label: clampString(f.label, FIELD_LIMITS.FLAT_LABEL_MAX, `Unit ${idx + 1}`),
+        bhk: clampString(f.bhk, 30, '2 BHK'),
+        carpetAreaSqFt: Math.max(0, Math.round(Number(f.carpetAreaSqFt) || 0)),
+        superBuiltUpSqFt: Math.max(0, Math.round(Number(f.superBuiltUpSqFt) || 0)),
+        facing: clampString(f.facing, 40, 'East'),
+        bathrooms: Math.max(0, Number(f.bathrooms) || 0),
+        balconies: Math.max(0, Number(f.balconies) || 0),
+        basePrice: Math.max(0, Number(f.basePrice) || 0),
+        allInclusivePrice: Math.max(0, Number(f.allInclusivePrice) || 0),
+        priceFormatted: clampString(f.priceFormatted, 50, 'On Request'),
+        ...(fittedUrls.floorPlanUrl ? { floorPlanUrl: fittedUrls.floorPlanUrl } : {}),
+        ...(f.floorPlanGroup?.trim()
+          ? { floorPlanGroup: clampString(f.floorPlanGroup, 80) }
+          : {}),
+        ...(f.unitSeries?.trim() ? { unitSeries: clampString(f.unitSeries, 80) } : {}),
+        ...(f.villaType?.trim() ? { villaType: clampString(f.villaType, 30) } : {}),
+        ...(typeof f.hasMaidRoom === 'boolean' ? { hasMaidRoom: f.hasMaidRoom } : {}),
+        ...(typeof f.hasHomeTheater === 'boolean'
+          ? { hasHomeTheater: f.hasHomeTheater }
+          : {}),
+        ...(fittedUrls.groundFloorPlanUrl
+          ? { groundFloorPlanUrl: fittedUrls.groundFloorPlanUrl }
+          : {}),
+        ...(fittedUrls.firstFloorPlanUrl
+          ? { firstFloorPlanUrl: fittedUrls.firstFloorPlanUrl }
+          : {}),
+        ...(fittedUrls.secondFloorPlanUrl
+          ? { secondFloorPlanUrl: fittedUrls.secondFloorPlanUrl }
+          : {}),
+        ...(f.plotSizeSqYards !== undefined &&
+        Number.isFinite(Number(f.plotSizeSqYards)) &&
+        Number(f.plotSizeSqYards) > 0
+          ? { plotSizeSqYards: Math.round(Number(f.plotSizeSqYards)) }
+          : {}),
+        ...(typeof f.isCornerUnit === 'boolean' ? { isCornerUnit: f.isCornerUnit } : {}),
+        ...(f.roadWidthFt !== undefined &&
+        Number.isFinite(Number(f.roadWidthFt)) &&
+        Number(f.roadWidthFt) > 0
+          ? { roadWidthFt: Math.round(Number(f.roadWidthFt)) }
+          : {}),
+        ...(rooms && rooms.length > 0 ? { carpetAreaRooms: rooms } : {}),
+        ...(source ? { carpetAreaSource: source } : {}),
+        ...(f.layoutAnalysis && f.layoutAnalysis.summary
+          ? {
+              layoutAnalysis: {
+                summary: String(f.layoutAnalysis.summary || '').trim().slice(0, 900),
+                idealBuyerFit: String(f.layoutAnalysis.idealBuyerFit || '').trim().slice(0, 420),
+                efficiencyVerdict: String(f.layoutAnalysis.efficiencyVerdict || '').trim().slice(0, 420),
+                strengths: Array.isArray(f.layoutAnalysis.strengths)
+                  ? f.layoutAnalysis.strengths.slice(0, 8).map((p) => ({
+                      title: String(p.title || '').trim().slice(0, 120),
+                      detail: String(p.detail || '').trim().slice(0, 500),
+                      category: p.category || 'Space Efficiency',
+                    }))
+                  : [],
+                limitations: Array.isArray(f.layoutAnalysis.limitations)
+                  ? f.layoutAnalysis.limitations.slice(0, 8).map((p) => ({
+                      title: String(p.title || '').trim().slice(0, 120),
+                      detail: String(p.detail || '').trim().slice(0, 500),
+                      category: p.category || 'Space Efficiency',
+                    }))
+                  : [],
+                practicalTips: Array.isArray(f.layoutAnalysis.practicalTips)
+                  ? f.layoutAnalysis.practicalTips
+                      .map((t) => String(t || '').trim().slice(0, 360))
+                      .filter(Boolean)
+                      .slice(0, 5)
+                  : [],
+                vastuAndOrientationNote: String(f.layoutAnalysis.vastuAndOrientationNote || '')
+                  .trim()
+                  .slice(0, 600),
+                analysisMode:
+                  f.layoutAnalysis.analysisMode === 'vision_and_specs'
+                    ? ('vision_and_specs' as const)
+                    : ('specs_only' as const),
+                analyzedAt:
+                  typeof f.layoutAnalysis.analyzedAt === 'string'
+                    ? f.layoutAnalysis.analyzedAt.slice(0, 40)
+                    : new Date().toISOString(),
+              },
+            }
+          : {}),
+      };
+    });
 
     await updateDoc(doc(db, 'properties', cleanPropertyId), {
       flatConfigs: sanitizedConfigs,
       updatedAt: serverTimestamp(),
     });
-    invalidatePropertyCache(cleanPropertyId, true);
+    const cachedExisting =
+      propertyByIdCache.get(cleanPropertyId)?.data ??
+      getCachedAdminProperties().find((p) => p.id === cleanPropertyId);
+    if (cachedExisting) {
+      upsertPropertyInLocalCaches({
+        ...cachedExisting,
+        flatConfigs: sanitizedConfigs,
+        updatedAt: Date.now(),
+      });
+    }
+    invalidateListingCaches(cleanPropertyId, true);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2611,7 +3490,17 @@ export async function updatePropertyTowers(
       towers: clampedTowers,
       updatedAt: serverTimestamp(),
     });
-    invalidatePropertyCache(cleanPropertyId);
+    const cachedExisting =
+      propertyByIdCache.get(cleanPropertyId)?.data ??
+      getCachedAdminProperties().find((p) => p.id === cleanPropertyId);
+    if (cachedExisting) {
+      upsertPropertyInLocalCaches({
+        ...cachedExisting,
+        towers: clampedTowers,
+        updatedAt: Date.now(),
+      });
+    }
+    invalidateListingCaches(cleanPropertyId, true);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2629,7 +3518,8 @@ export async function deletePropertyWithMedia(propertyId: string): Promise<void>
     unitsSnap.docs.forEach((uDoc) => batch.delete(uDoc.ref));
     batch.delete(doc(db, 'properties', propertyId));
     await batch.commit();
-    invalidatePropertyCache(propertyId, true);
+    removePropertyFromLocalCaches(sanitizeId(propertyId));
+    invalidateListingCaches(propertyId, true);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -2732,11 +3622,14 @@ export async function submitInquiry(params: {
 export function subscribeInquiries(
   uid: string,
   isAdmin: boolean,
-  callback: (inquiries: InquiryRecord[]) => void
+  callback: (inquiries: InquiryRecord[]) => void,
+  onError?: (error: FirestoreUiError) => void
 ): () => void {
   const path = 'inquiries';
   const ref = collection(db, path);
-  const q = isAdmin ? ref : query(ref, where('userId', '==', uid));
+  const q = isAdmin
+    ? query(ref, limit(50))
+    : query(ref, where('userId', '==', uid), limit(50));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -2748,8 +3641,13 @@ export function subscribeInquiries(
       );
     },
     (error) => {
-      if (isQuotaError(error) || isOfflineOrUnavailableError(error)) {
-        console.warn('Firestore inquiries subscription paused (quota/offline) — returning empty list.');
+      const uiError = classifyFirestoreError(error, OperationType.LIST, path);
+      console.warn('Firestore inquiries subscription error:', uiError.message);
+      if (onError) {
+        onError(uiError);
+        return;
+      }
+      if (uiError.kind === 'quota-exceeded' || uiError.kind === 'offline') {
         callback([]);
         return;
       }

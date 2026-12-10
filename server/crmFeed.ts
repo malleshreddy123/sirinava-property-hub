@@ -10,7 +10,11 @@ import {
   getDoc,
   getDocs,
   getFirestore,
+  limit,
   query,
+  QueryDocumentSnapshot,
+  QuerySnapshot,
+  startAfter,
   where,
 } from 'firebase/firestore/lite';
 import type {
@@ -59,8 +63,79 @@ const FIRESTORE_FALLBACK_CONFIG: AppletFirebaseConfig = {
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const CRM_APP_NAME = 'crm-feed-server';
+const SERVER_PAGE_SIZE = 20;
+const SERVER_MAX_PAGES = 50;
+const SERVER_PROPERTIES_CACHE_TTL_MS = 10 * 60 * 1000;
+const SERVER_QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
 
 let cachedDbPromise: Promise<ReturnType<typeof getFirestore>> | null = null;
+let publishedListCache: { expiresAt: number; items: PropertyRecord[] } | null = null;
+let publishedListInFlight: Promise<PropertyRecord[]> | null = null;
+let lastKnownPublishedProperties: PropertyRecord[] = [];
+let serverQuotaCooldownUntil = 0;
+
+const publishedByIdCache = new Map<
+  string,
+  { expiresAt: number; property: PropertyRecord | null }
+>();
+
+export function isServerQuotaError(err: unknown): boolean {
+  const rawCode =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    rawCode.includes('resource-exhausted') ||
+    rawCode.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('429')
+  );
+}
+
+export function invalidateServerPropertiesCache(propertyId?: string): void {
+  publishedListCache = null;
+  publishedListInFlight = null;
+  serverQuotaCooldownUntil = 0;
+  if (propertyId && propertyId.trim()) {
+    const cleanId = propertyId.trim();
+    publishedByIdCache.delete(cleanId);
+    lastKnownPublishedProperties = lastKnownPublishedProperties.filter(
+      (item) => item.id !== cleanId
+    );
+  } else {
+    publishedByIdCache.clear();
+    lastKnownPublishedProperties = [];
+  }
+}
+
+export function getCachedPublishedPropertiesIfWarm(): PropertyRecord[] | null {
+  const now = Date.now();
+  if (publishedListCache && publishedListCache.expiresAt > now) {
+    return publishedListCache.items;
+  }
+  if (lastKnownPublishedProperties.length > 0) {
+    return lastKnownPublishedProperties;
+  }
+  return null;
+}
+
+export function getCachedPublishedPropertyIfWarm(
+  propertyId: string
+): PropertyRecord | null {
+  if (!VALID_ID_RE.test(propertyId)) return null;
+  const now = Date.now();
+  const byId = publishedByIdCache.get(propertyId);
+  if (byId && byId.expiresAt > now && byId.property) {
+    return byId.property;
+  }
+  if (publishedListCache && publishedListCache.expiresAt > now) {
+    return publishedListCache.items.find((p) => p.id === propertyId) ?? null;
+  }
+  return lastKnownPublishedProperties.find((p) => p.id === propertyId) ?? null;
+}
 
 async function getServerFirestoreDb() {
   if (!cachedDbPromise) {
@@ -295,28 +370,150 @@ function mapServerUnitDoc(
   };
 }
 
-export async function fetchPublishedProperties(): Promise<PropertyRecord[]> {
-  const db = await getServerFirestoreDb();
-  const q = query(
-    collection(db, 'properties'),
-    where('publishStatus', '==', 'published')
-  );
-  const snap = await getDocs(q);
-  return snap.docs.map((d) =>
-    mapServerPropertyDoc(d.id, d.data() as Record<string, unknown>)
-  );
+export async function fetchPublishedProperties(options?: {
+  forceRefresh?: boolean;
+  fallbackToStaleOnError?: boolean;
+}): Promise<PropertyRecord[]> {
+  const now = Date.now();
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const allowStale = options?.fallbackToStaleOnError ?? true;
+
+  if (!forceRefresh && publishedListCache && publishedListCache.expiresAt > now) {
+    return publishedListCache.items;
+  }
+
+  if (!forceRefresh && now < serverQuotaCooldownUntil) {
+    if (allowStale && lastKnownPublishedProperties.length > 0) {
+      return lastKnownPublishedProperties;
+    }
+    throw new Error(
+      'Firestore daily read quota exceeded (server cooldown active). Cached records are unavailable until quota resets.'
+    );
+  }
+
+  if (!forceRefresh && publishedListInFlight) {
+    return publishedListInFlight;
+  }
+
+  const runFetch = (async () => {
+    const db = await getServerFirestoreDb();
+    const collected: PropertyRecord[] = [];
+    let cursor: QueryDocumentSnapshot | null = null;
+
+    for (let page = 0; page < SERVER_MAX_PAGES; page++) {
+      const snap: QuerySnapshot = await getDocs(
+        cursor
+          ? query(
+              collection(db, 'properties'),
+              where('publishStatus', '==', 'published'),
+              limit(SERVER_PAGE_SIZE),
+              startAfter(cursor)
+            )
+          : query(
+              collection(db, 'properties'),
+              where('publishStatus', '==', 'published'),
+              limit(SERVER_PAGE_SIZE)
+            )
+      );
+      for (const d of snap.docs) {
+        collected.push(mapServerPropertyDoc(d.id, d.data() as Record<string, unknown>));
+      }
+      if (snap.docs.length < SERVER_PAGE_SIZE) {
+        break;
+      }
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+
+    const doneAt = Date.now();
+    serverQuotaCooldownUntil = 0;
+    lastKnownPublishedProperties = collected;
+    publishedListCache = {
+      expiresAt: doneAt + SERVER_PROPERTIES_CACHE_TTL_MS,
+      items: collected,
+    };
+    for (const item of collected) {
+      publishedByIdCache.set(item.id, {
+        expiresAt: doneAt + SERVER_PROPERTIES_CACHE_TTL_MS,
+        property: item,
+      });
+    }
+    return collected;
+  })();
+
+  publishedListInFlight = runFetch;
+  try {
+    return await runFetch;
+  } catch (err) {
+    if (isServerQuotaError(err)) {
+      serverQuotaCooldownUntil = Date.now() + SERVER_QUOTA_COOLDOWN_MS;
+      if (allowStale && lastKnownPublishedProperties.length > 0) {
+        return lastKnownPublishedProperties;
+      }
+    }
+    throw err;
+  } finally {
+    if (publishedListInFlight === runFetch) {
+      publishedListInFlight = null;
+    }
+  }
 }
 
 export async function fetchPublishedPropertyById(
-  propertyId: string
+  propertyId: string,
+  options?: { fallbackToStaleOnError?: boolean }
 ): Promise<PropertyRecord | null> {
   if (!VALID_ID_RE.test(propertyId)) return null;
-  const db = await getServerFirestoreDb();
-  const snap = await getDoc(doc(db, 'properties', propertyId));
-  if (!snap.exists()) return null;
-  const data = snap.data() as Record<string, unknown>;
-  if (data.publishStatus !== 'published') return null;
-  return mapServerPropertyDoc(snap.id, data);
+  const now = Date.now();
+  const allowStale = options?.fallbackToStaleOnError ?? true;
+
+  const cached = publishedByIdCache.get(propertyId);
+  if (cached && cached.expiresAt > now) {
+    return cached.property;
+  }
+
+  if (publishedListCache && publishedListCache.expiresAt > now) {
+    const fromList = publishedListCache.items.find((p) => p.id === propertyId) ?? null;
+    publishedByIdCache.set(propertyId, {
+      expiresAt: now + SERVER_PROPERTIES_CACHE_TTL_MS,
+      property: fromList,
+    });
+    return fromList;
+  }
+
+  if (now < serverQuotaCooldownUntil) {
+    const stale = lastKnownPublishedProperties.find((p) => p.id === propertyId) ?? null;
+    if (allowStale && stale) return stale;
+    throw new Error(
+      'Firestore daily read quota exceeded (server cooldown active).'
+    );
+  }
+
+  try {
+    const db = await getServerFirestoreDb();
+    const snap = await getDoc(doc(db, 'properties', propertyId));
+    if (!snap.exists()) {
+      publishedByIdCache.set(propertyId, {
+        expiresAt: Date.now() + SERVER_PROPERTIES_CACHE_TTL_MS,
+        property: null,
+      });
+      return null;
+    }
+    const data = snap.data() as Record<string, unknown>;
+    const mapped =
+      data.publishStatus === 'published' ? mapServerPropertyDoc(snap.id, data) : null;
+    publishedByIdCache.set(propertyId, {
+      expiresAt: Date.now() + SERVER_PROPERTIES_CACHE_TTL_MS,
+      property: mapped,
+    });
+    return mapped;
+  } catch (err) {
+    if (isServerQuotaError(err)) {
+      serverQuotaCooldownUntil = Date.now() + SERVER_QUOTA_COOLDOWN_MS;
+      const stale = lastKnownPublishedProperties.find((p) => p.id === propertyId) ?? null;
+      if (allowStale && stale) return stale;
+    }
+    throw err;
+  }
 }
 
 async function fetchPublishedUnitsForProperty(
@@ -1202,11 +1399,13 @@ export function registerCrmFeedRoutes(app: express.Express) {
       });
     } catch (err) {
       console.error('[/api/feed/projects] error:', err);
-      return res.status(500).json({
+      const isQuota = isServerQuotaError(err);
+      return res.status(isQuota ? 503 : 500).json({
         error:
           err instanceof Error
             ? err.message
             : 'Failed to generate CRM projects feed.',
+        kind: isQuota ? 'quota-exceeded' : 'firestore-error',
       });
     }
   };
@@ -1309,11 +1508,13 @@ export function registerCrmFeedRoutes(app: express.Express) {
       });
     } catch (err) {
       console.error('[/api/feed/units] error:', err);
-      return res.status(500).json({
+      const isQuota = isServerQuotaError(err);
+      return res.status(isQuota ? 503 : 500).json({
         error:
           err instanceof Error
             ? err.message
             : 'Failed to generate CRM units feed.',
+        kind: isQuota ? 'quota-exceeded' : 'firestore-error',
       });
     }
   };
@@ -1434,11 +1635,13 @@ export function registerCrmFeedRoutes(app: express.Express) {
       });
     } catch (err) {
       console.error('[/api/feed/projects/:projectId] error:', err);
-      return res.status(500).json({
+      const isQuota = isServerQuotaError(err);
+      return res.status(isQuota ? 503 : 500).json({
         error:
           err instanceof Error
             ? err.message
             : 'Failed to fetch project CRM payload.',
+        kind: isQuota ? 'quota-exceeded' : 'firestore-error',
       });
     }
   });

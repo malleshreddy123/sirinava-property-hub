@@ -165,6 +165,95 @@ const TransitNetworkLayer: React.FC<{ enabled: boolean }> = ({ enabled }) => {
 };
 
 /**
+ * Subdued map styles to soften background roads, terrain, and eliminate commercial POI clutter
+ * so properties command dominant visual focus.
+ */
+const SUBDUED_LIGHT_MAP_STYLES: google.maps.MapTypeStyle[] = [
+  {
+    featureType: 'poi.business',
+    stylers: [{ visibility: 'off' }],
+  },
+  {
+    featureType: 'poi',
+    elementType: 'labels.text.fill',
+    stylers: [{ color: '#94a3b8' }, { lightness: 15 }],
+  },
+  {
+    featureType: 'poi',
+    elementType: 'labels.icon',
+    stylers: [{ saturation: -70 }, { lightness: 35 }, { opacity: 40 }],
+  },
+  {
+    featureType: 'road',
+    elementType: 'geometry',
+    stylers: [{ saturation: -50 }, { lightness: 12 }],
+  },
+  {
+    featureType: 'road.local',
+    elementType: 'labels',
+    stylers: [{ visibility: 'simplified' }, { lightness: 25 }],
+  },
+  {
+    featureType: 'road.highway',
+    elementType: 'geometry',
+    stylers: [{ saturation: -30 }, { lightness: 10 }],
+  },
+  {
+    featureType: 'landscape',
+    stylers: [{ saturation: -40 }, { lightness: 8 }],
+  },
+  {
+    featureType: 'transit',
+    stylers: [{ saturation: -35 }, { lightness: 15 }],
+  },
+];
+
+const SUBDUED_DARK_MAP_STYLES: google.maps.MapTypeStyle[] = [
+  {
+    featureType: 'poi.business',
+    stylers: [{ visibility: 'off' }],
+  },
+  {
+    featureType: 'poi',
+    elementType: 'labels',
+    stylers: [{ visibility: 'simplified' }, { lightness: -20 }],
+  },
+  {
+    featureType: 'road',
+    elementType: 'geometry',
+    stylers: [{ saturation: -60 }, { lightness: -15 }],
+  },
+  {
+    featureType: 'landscape',
+    stylers: [{ saturation: -50 }, { lightness: -10 }],
+  },
+];
+
+const SubduedSurroundingsController: React.FC<{
+  enabled: boolean;
+  isDark: boolean;
+  mapStyleKey: MapStyleKey;
+}> = ({ enabled, isDark, mapStyleKey }) => {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!map) return;
+    if (!enabled || mapStyleKey === 'satellite') {
+      map.setOptions({ styles: null });
+      return;
+    }
+    const styles = isDark ? SUBDUED_DARK_MAP_STYLES : SUBDUED_LIGHT_MAP_STYLES;
+    map.setOptions({ styles });
+
+    return () => {
+      map.setOptions({ styles: null });
+    };
+  }, [map, enabled, isDark, mapStyleKey]);
+
+  return null;
+};
+
+/**
  * Highlights Hyderabad's Nehru Outer Ring Road (ORR) 158 km expressway loop
  * with a two-pass casing + vibrant corridor stroke for contrast across light, dark, and satellite tiles.
  */
@@ -466,6 +555,8 @@ interface PropertyMarkerItemProps {
   showProjectName?: boolean;
   isActive: boolean;
   isSelectedInWindow: boolean;
+  isSpotlightActive?: boolean;
+  isDimmedByOtherFocus?: boolean;
   onMarkerClick: (
     property: PropertyRecord,
     marker: google.maps.marker.AdvancedMarkerElement | null
@@ -481,6 +572,8 @@ const PropertyMarkerItem: React.FC<PropertyMarkerItemProps> = ({
   showProjectName = false,
   isActive,
   isSelectedInWindow,
+  isSpotlightActive = true,
+  isDimmedByOtherFocus = false,
   onMarkerClick,
   onHover,
 }) => {
@@ -514,12 +607,12 @@ const PropertyMarkerItem: React.FC<PropertyMarkerItemProps> = ({
     property.propertyType === 'Villa' || property.propertyType === 'Plot';
 
   const pinSurfaceClasses = isFocused
-    ? 'bg-slate-950 text-white border-amber-400 scale-110 ring-4 ring-amber-400/35 shadow-[0_10px_26px_rgba(15,23,42,0.55)]'
+    ? 'bg-slate-950 text-white border-amber-400 scale-110 ring-4 ring-amber-400/55 shadow-[0_12px_32px_rgba(15,23,42,0.65)]'
     : isNewLaunch
-      ? 'bg-rose-600 text-white border-white shadow-[0_5px_16px_rgba(225,29,72,0.45)] hover:bg-rose-700 hover:scale-105'
+      ? 'bg-rose-600 text-white border-white ring-2 ring-rose-400/50 shadow-[0_6px_22px_rgba(225,29,72,0.5)] hover:bg-rose-700 hover:scale-105'
       : isVillaOrPlot
-        ? 'bg-amber-600 text-white border-white shadow-[0_5px_16px_rgba(217,119,6,0.44)] hover:bg-amber-700 hover:scale-105'
-        : 'bg-teal-700 text-white border-white shadow-[0_5px_16px_rgba(15,118,110,0.45)] hover:bg-teal-800 hover:scale-105';
+        ? 'bg-amber-600 text-white border-white ring-2 ring-amber-400/50 shadow-[0_6px_22px_rgba(217,119,6,0.48)] hover:bg-amber-700 hover:scale-105'
+        : 'bg-teal-700 text-white border-white ring-2 ring-teal-400/50 shadow-[0_6px_22px_rgba(15,118,110,0.5)] hover:bg-teal-800 hover:scale-105';
 
   const pointerStemClasses = isFocused
     ? 'bg-slate-950 border-amber-400'
@@ -556,14 +649,44 @@ const PropertyMarkerItem: React.FC<PropertyMarkerItemProps> = ({
           setLocallyHovered(false);
           onHover?.(null);
         }}
-        className="relative flex flex-col items-center cursor-pointer select-none"
+        className={`property-highlight-marker relative flex flex-col items-center cursor-pointer select-none transition-all duration-200 ${
+          isDimmedByOtherFocus && !isFocused
+            ? 'opacity-65 scale-95'
+            : 'opacity-100 scale-100'
+        }`}
       >
+        {/* Luminous beacon wave pulsing behind each property */}
+        {isSpotlightActive && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full ${
+              isFocused
+                ? 'property-beacon-wave-active bg-amber-400/50 ring-2 ring-amber-400'
+                : isNewLaunch
+                  ? 'property-beacon-wave bg-rose-500/35 ring-1 ring-rose-400/40'
+                  : isVillaOrPlot
+                    ? 'property-beacon-wave bg-amber-500/35 ring-1 ring-amber-400/40'
+                    : 'property-beacon-wave bg-teal-500/35 ring-1 ring-teal-400/40'
+            }`}
+          />
+        )}
+
+        {/* Rich preview card on hover */}
         {locallyHovered && !isSelectedInWindow && (
-          <div className="pointer-events-none absolute -top-9 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-slate-950/95 px-2.5 py-1 text-[11px] font-medium text-white shadow-lg border border-slate-800">
-            <span>{property.title}</span>
-            <span className="text-amber-300 ml-1.5 font-mono-nums">
-              {property.locality}
-            </span>
+          <div className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-xl bg-slate-950/95 px-3 py-1.5 text-[11px] font-medium text-white shadow-2xl border border-slate-700/90 flex items-center gap-2 z-50">
+            {property.coverImage && (
+              <img
+                src={property.coverImage}
+                alt=""
+                className="w-7 h-7 rounded-md object-cover border border-white/20 shrink-0"
+              />
+            )}
+            <div className="flex flex-col text-left">
+              <span className="font-semibold text-white leading-tight">{property.title}</span>
+              <span className="text-[10px] text-amber-300 font-mono-nums leading-tight">
+                {property.locality} · {sanitizedMetrics.priceDisplay}
+              </span>
+            </div>
           </div>
         )}
 
@@ -615,6 +738,7 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
   const [nearbyMenuOpen, setNearbyMenuOpen] = useState(false);
 
   const [activeZone, setActiveZone] = useState<MapZoneKey>('all');
+  const [spotlightMode, setSpotlightMode] = useState<boolean>(true);
   const [showTransitLayer, setShowTransitLayer] = useState(true);
   const [showOrrLayer, setShowOrrLayer] = useState(true);
   const [showZonesLayer, setShowZonesLayer] = useState(true);
@@ -763,6 +887,13 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
     selectedPropertyId,
     activeInfo,
   ]);
+
+  const anyPropertyFocused = Boolean(
+    highlightedPropertyId ||
+      selectedPropertyId ||
+      focusTarget?.propertyId ||
+      activeInfo
+  );
 
   const handleVisibleIdsChange = useCallback(
     (visibleIds: string[] | null) => {
@@ -983,6 +1114,26 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
           </button>
         )}
 
+        {/* Spotlight Properties (Subdue Surroundings) Toggle */}
+        <button
+          type="button"
+          aria-pressed={spotlightMode}
+          title={
+            spotlightMode
+              ? 'Spotlight Active: Properties highlighted & surroundings subdued (Click to disable)'
+              : 'Enable Spotlight: Highlight properties with beacons & subdue surroundings'
+          }
+          onClick={() => setSpotlightMode((prev) => !prev)}
+          className={`pointer-events-auto h-8 px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.1)] transition-all whitespace-nowrap shrink-0 ${
+            spotlightMode
+              ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-amber-500/25 ring-2 ring-amber-400/40'
+              : 'bg-white/95 border-slate-200 text-slate-700 hover:border-slate-300'
+          }`}
+        >
+          <Sparkles className={`w-3.5 h-3.5 ${spotlightMode ? 'fill-slate-950' : 'text-slate-500'}`} />
+          <span>{spotlightMode ? 'Spotlight ON' : 'Spotlight'}</span>
+        </button>
+
         {/* Nearby & Map Layers Popover Trigger */}
         <div ref={nearbyMenuRef} className="relative pointer-events-auto">
           <button
@@ -1020,6 +1171,22 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
               </div>
 
               <div className="space-y-2">
+                <label className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer">
+                  <span className="inline-flex items-center gap-2">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span className="font-semibold text-slate-900">Spotlight Properties</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={spotlightMode}
+                    onChange={(e) => setSpotlightMode(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-600"
+                  />
+                </label>
+                <p className="text-[10.5px] text-slate-500 -mt-1 pl-5.5 leading-snug">
+                  Highlights properties with luminous beacons and subdues surroundings
+                </p>
+
                 {isHyderabadContext && (
                   <label className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer">
                     <span className="inline-flex items-center gap-2">
@@ -1234,6 +1401,25 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
 
         <button
           type="button"
+          aria-pressed={spotlightMode}
+          title={
+            spotlightMode
+              ? 'Spotlight Mode Active: Surroundings subdued and properties highlighted (Click to toggle standard view)'
+              : 'Enable Spotlight Mode: Highlight properties and subdue surroundings'
+          }
+          aria-label="Toggle property spotlight mode"
+          onClick={() => setSpotlightMode((v) => !v)}
+          className={`w-9 h-9 rounded-xl border flex items-center justify-center shadow-md transition-colors ${
+            spotlightMode
+              ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-amber-500/25 ring-2 ring-amber-400/40'
+              : 'bg-white/95 border-slate-200 text-slate-700 hover:border-teal-700 hover:text-teal-700'
+          }`}
+        >
+          <Sparkles className={`w-4 h-4 ${spotlightMode ? 'fill-slate-950' : ''}`} />
+        </button>
+
+        <button
+          type="button"
           title="Recenter map to fit all projects"
           aria-label="Fit all projects on map"
           onClick={() => {
@@ -1269,6 +1455,13 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
             {mapStats.cityLabel ? `${mapStats.cityLabel} ` : ''}
             {mapStats.total === 1 ? 'project' : 'projects'} on the map
           </span>
+          {spotlightMode && (
+            <span className="inline-flex items-center gap-1 text-amber-300 font-semibold">
+              <span aria-hidden="true">·</span>
+              <Sparkles className="w-3 h-3 fill-amber-400" />
+              <span>Properties Highlighted · Surroundings Subdued</span>
+            </span>
+          )}
           {mapStats.newLaunchCount > 0 && (
             <span className="text-amber-300">
               · {mapStats.newLaunchCount}{' '}
@@ -1305,7 +1498,13 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
         </button>
       </div>
 
-      <div className="absolute inset-0 w-full h-full">
+      <div className={`absolute inset-0 w-full h-full ${spotlightMode ? 'map-spotlight-active' : ''}`}>
+        {spotlightMode && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 shadow-[inset_0_0_90px_rgba(15,23,42,0.18)] z-[1]"
+          />
+        )}
         <GoogleMapView
           mapId="DEMO_MAP_ID"
           mapTypeId={activeMapStyle.mapTypeId}
@@ -1322,6 +1521,11 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
           internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
           style={{ width: '100%', height: '100%', minHeight: '480px' }}
         >
+          <SubduedSurroundingsController
+            enabled={spotlightMode}
+            isDark={activeMapStyle.colorScheme === 'DARK'}
+            mapStyleKey={activeMapStyle.key}
+          />
           <TransitNetworkLayer enabled={showTransitLayer} />
           <HyderabadOrrLayer
             enabled={showOrrLayer && isHyderabadContext}
@@ -1398,6 +1602,8 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
                 focusTarget?.propertyId === property.id
               }
               isSelectedInWindow={activeInfo?.property.id === property.id}
+              isSpotlightActive={spotlightMode}
+              isDimmedByOtherFocus={spotlightMode && anyPropertyFocused}
               onMarkerClick={handleMarkerClick}
               onHover={onHoverProperty}
             />

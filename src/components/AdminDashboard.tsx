@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AdvancedMarker,
   Map as GoogleMapView,
@@ -31,6 +31,7 @@ import {
   Table,
   Trash2,
   Upload,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -61,14 +62,20 @@ import {
   SpreadsheetTabInfo,
 } from '../services/googleSheetsService';
 import {
+  classifyFirestoreError,
   deletePropertyWithMedia,
+  fetchAdminPropertiesPage,
   fetchPropertyMedia,
+  FirestoreUiError,
+  formatFirestoreErrorMessage,
+  PROPERTIES_PAGE_SIZE,
+  PropertyPageResult,
   sanitizeId,
   saveExtractedUnitsBatch,
   savePropertyWithMedia,
   seedSamplePortfolio,
-  subscribeAllPropertiesAdmin,
   subscribeInquiries,
+  subscribePropertyCacheUpdates,
   updateInquiryStatus,
   updatePropertyCoverImage,
   updatePropertyMicrositeConfig,
@@ -836,7 +843,18 @@ export const AdminDashboard: React.FC<{
   } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>('upload');
   const [properties, setProperties] = useState<PropertyRecord[]>([]);
+  const [loadingProperties, setLoadingProperties] = useState(true);
+  const [loadingMoreProperties, setLoadingMoreProperties] = useState(false);
+  const [hasMoreProperties, setHasMoreProperties] = useState(false);
+  const [propertiesCursor, setPropertiesCursor] =
+    useState<PropertyPageResult['nextCursor']>(null);
+  const [usingCachedPortfolio, setUsingCachedPortfolio] = useState(false);
+  const [portfolioError, setPortfolioError] = useState<FirestoreUiError | null>(null);
   const [inquiries, setInquiries] = useState<InquiryRecord[]>([]);
+  const [inquiriesError, setInquiriesError] = useState<FirestoreUiError | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
   const [togglingSiteId, setTogglingSiteId] = useState<string | null>(null);
   const [copiedSiteId, setCopiedSiteId] = useState<string | null>(null);
 
@@ -934,6 +952,7 @@ export const AdminDashboard: React.FC<{
   const [coverModalFitLandscape, setCoverModalFitLandscape] = useState(true);
   const [savingCoverModal, setSavingCoverModal] = useState(false);
   const [fittingQuickCover, setFittingQuickCover] = useState(false);
+  const [quickCoverError, setQuickCoverError] = useState<string | null>(null);
 
   const [connectingWorkspace, setConnectingWorkspace] = useState(false);
   const [driveSpreadsheets, setDriveSpreadsheets] = useState<DriveSpreadsheetSummary[]>([]);
@@ -959,15 +978,100 @@ export const AdminDashboard: React.FC<{
   const { suggestions: addrSuggestions, resetSession: resetAddrSession } =
     useAutocompleteSuggestions(addressQuery);
 
+  const loadAdminProperties = useCallback(
+    async (forceRefresh = false) => {
+      if (!user || !isAdmin) return;
+      setLoadingProperties(true);
+      try {
+        const page = await fetchAdminPropertiesPage({
+          pageSize: PROPERTIES_PAGE_SIZE,
+          forceRefresh,
+        });
+        setProperties(page.items);
+        setPropertiesCursor(page.nextCursor);
+        setHasMoreProperties(page.hasMore);
+        setUsingCachedPortfolio(page.fromCache);
+        setPortfolioError(page.error || null);
+      } catch (err) {
+        setPortfolioError(classifyFirestoreError(err));
+      } finally {
+        setLoadingProperties(false);
+      }
+    },
+    [user, isAdmin]
+  );
+
+  const handleLoadMoreAdminProperties = useCallback(async () => {
+    if (!user || !isAdmin || !propertiesCursor || loadingMoreProperties) return;
+    setLoadingMoreProperties(true);
+    try {
+      const page = await fetchAdminPropertiesPage({
+        pageSize: PROPERTIES_PAGE_SIZE,
+        cursor: propertiesCursor,
+      });
+      setProperties((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const appended = page.items.filter((item) => !seen.has(item.id));
+        return [...prev, ...appended];
+      });
+      setPropertiesCursor(page.nextCursor);
+      setHasMoreProperties(page.hasMore);
+      if (page.error) {
+        setPortfolioError(page.error);
+      }
+    } catch (err) {
+      setPortfolioError(classifyFirestoreError(err));
+    } finally {
+      setLoadingMoreProperties(false);
+    }
+  }, [user, isAdmin, propertiesCursor, loadingMoreProperties]);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
   useEffect(() => {
     if (!user || !isAdmin) return;
-    const unsubProps = subscribeAllPropertiesAdmin(setProperties);
-    const unsubInq = subscribeInquiries(user.uid, true, setInquiries);
+    void loadAdminProperties(false);
+    const unsubCache = subscribePropertyCacheUpdates((event) => {
+      if (event.type === 'upsert') {
+        setProperties((prev) => {
+          const exists = prev.some((item) => item.id === event.property.id);
+          return exists
+            ? prev.map((item) =>
+                item.id === event.property.id ? event.property : item
+              )
+            : [event.property, ...prev];
+        });
+      } else if (event.type === 'delete') {
+        setProperties((prev) =>
+          prev.filter((item) => item.id !== event.propertyId)
+        );
+      }
+    });
+    const unsubInq = subscribeInquiries(
+      user.uid,
+      true,
+      (rows) => {
+        setInquiries(rows);
+        setInquiriesError(null);
+      },
+      (err) => {
+        setInquiriesError(err);
+      }
+    );
     return () => {
-      unsubProps();
+      unsubCache();
       unsubInq();
     };
-  }, [user, isAdmin]);
+  }, [user, isAdmin, loadAdminProperties]);
 
   if (!user) {
     return (
@@ -1433,7 +1537,7 @@ export const AdminDashboard: React.FC<{
       setShowEditor(false);
       setActiveTab('portfolio');
     } catch (err) {
-      setParseError(err instanceof Error ? err.message : 'Failed to save property.');
+      setParseError(formatFirestoreErrorMessage(err, 'Failed to save property.'));
     } finally {
       setSaving(false);
     }
@@ -1715,12 +1819,16 @@ export const AdminDashboard: React.FC<{
     setCoverModalUploadedTitle('');
     setCoverModalFilter('all');
     setCoverModalMedia([]);
+    setQuickCoverError(null);
     setLoadingCoverModalMedia(true);
     try {
       const items = await fetchPropertyMedia(prop.id, true);
       setCoverModalMedia(items);
-    } catch {
+    } catch (err) {
       setCoverModalMedia([]);
+      setQuickCoverError(
+        formatFirestoreErrorMessage(err, 'Unable to load stored images for this property.')
+      );
     } finally {
       setLoadingCoverModalMedia(false);
     }
@@ -1906,18 +2014,25 @@ export const AdminDashboard: React.FC<{
           imageUrl: m.imageUrl,
         }))
       );
-    } catch {
+    } catch (err) {
       setDraftMedia([]);
+      setParseError(
+        formatFirestoreErrorMessage(
+          err,
+          'Loaded property specifications, but existing media images failed to load.'
+        )
+      );
     }
   };
 
   const handleSeedPortfolio = async () => {
     setSeeding(true);
+    setParseError(null);
     try {
       const count = await seedSamplePortfolio(user.uid);
       setSaveMessage(`Published ${count} sample architectural developments to Firestore.`);
     } catch (err) {
-      setParseError(err instanceof Error ? err.message : 'Failed to seed portfolio.');
+      setParseError(formatFirestoreErrorMessage(err, 'Failed to seed portfolio.'));
     } finally {
       setSeeding(false);
     }
@@ -2448,7 +2563,14 @@ export const AdminDashboard: React.FC<{
       let finalMedia = enriched.media;
       if (matchedExisting) {
         const existingMedia = await fetchPropertyMedia(matchedExisting.id, true).catch(
-          () => []
+          (err) => {
+            throw new Error(
+              formatFirestoreErrorMessage(
+                err,
+                `Unable to load existing media for "${matchedExisting.title}" before merging.`
+              )
+            );
+          }
         );
         const hasVisualAssets =
           project.brochures.length > 0 ||
@@ -2632,7 +2754,14 @@ export const AdminDashboard: React.FC<{
         let finalMedia = enriched.media;
         if (matchedExisting) {
           const existingMedia = await fetchPropertyMedia(matchedExisting.id, true).catch(
-            () => []
+            (err) => {
+              throw new Error(
+                formatFirestoreErrorMessage(
+                  err,
+                  `Unable to load existing media for "${matchedExisting.title}" before merging.`
+                )
+              );
+            }
           );
           const hasVisualAssets =
             project.brochures.length > 0 ||
@@ -2893,9 +3022,78 @@ export const AdminDashboard: React.FC<{
         </div>
       )}
 
+      {(isOffline || portfolioError) && (
+        <div
+          role="alert"
+          className="mb-6 px-4 py-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            {isOffline ? (
+              <WifiOff className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
+            )}
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-semibold">
+                  {isOffline
+                    ? 'You are currently offline'
+                    : portfolioError?.kind === 'quota-exceeded'
+                      ? 'Firestore Daily Quota Exceeded'
+                      : 'Firestore Read Error'}
+                </p>
+                {portfolioError?.code && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-mono-nums bg-amber-100 border border-amber-300 rounded text-amber-900">
+                    {portfolioError.code}
+                  </span>
+                )}
+                {usingCachedPortfolio && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-medium bg-white border border-amber-300 rounded text-amber-900">
+                    Showing cached records
+                  </span>
+                )}
+              </div>
+              <p className="text-amber-900 leading-relaxed">
+                {portfolioError?.message ||
+                  'Browser appears offline. Cached records remain visible until connectivity is restored.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {portfolioError?.kind === 'quota-exceeded' && portfolioError.upgradeUrl && (
+              <a
+                href={portfolioError.upgradeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-amber-800 hover:bg-amber-900 rounded-lg transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Upgrade Firebase Plan
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadAdminProperties(true)}
+              disabled={loadingProperties}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingProperties ? 'animate-spin' : ''}`} />
+              Retry Sync
+            </button>
+          </div>
+        </div>
+      )}
+
       {parseError && (
-        <div className="mb-6 px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-800">
-          {parseError}
+        <div className="mb-6 px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-800 flex items-center justify-between gap-3">
+          <span>{parseError}</span>
+          <button
+            type="button"
+            onClick={() => setParseError(null)}
+            className="text-red-700 hover:underline shrink-0"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -6968,7 +7166,16 @@ export const AdminDashboard: React.FC<{
                 Control publication state, update parsed specifications, or seed starter projects.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={loadingProperties}
+                onClick={() => void loadAdminProperties(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingProperties ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
               <button
                 type="button"
                 disabled={seeding}
@@ -6988,7 +7195,50 @@ export const AdminDashboard: React.FC<{
             </div>
           </div>
 
-          {properties.length === 0 ? (
+          {loadingProperties && properties.length === 0 ? (
+            <div className="p-12 text-center">
+              <Loader2 className="w-7 h-7 animate-spin text-teal-700 mx-auto mb-3" />
+              <p className="text-xs font-medium text-slate-600">
+                Loading developments from Firestore (up to {PROPERTIES_PAGE_SIZE} per page)...
+              </p>
+            </div>
+          ) : properties.length === 0 && (portfolioError || isOffline) ? (
+            <div className="p-12 text-center">
+              <AlertTriangle className="w-8 h-8 text-amber-600 mx-auto mb-3" />
+              <h3 className="font-display text-base font-semibold text-slate-900 mb-1">
+                {isOffline
+                  ? 'Offline — Unable to Sync Portfolio'
+                  : portfolioError?.kind === 'quota-exceeded'
+                    ? 'Firestore Quota Exceeded'
+                    : 'Unable to Load Portfolio from Firestore'}
+              </h3>
+              <p className="text-xs text-slate-600 max-w-lg mx-auto mb-5">
+                {portfolioError?.message ||
+                  'No local cached developments found while offline. Check your connection and retry.'}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void loadAdminProperties(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Retry Loading Portfolio
+                </button>
+                {portfolioError?.kind === 'quota-exceeded' && portfolioError.upgradeUrl && (
+                  <a
+                    href={portfolioError.upgradeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-300 hover:bg-amber-200 rounded-lg"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Upgrade Firebase Plan
+                  </a>
+                )}
+              </div>
+            </div>
+          ) : properties.length === 0 ? (
             <div className="p-12 text-center">
               <Building2 className="w-8 h-8 text-slate-300 mx-auto mb-3" />
               <h3 className="font-display text-base font-semibold text-slate-900 mb-1">
@@ -7007,7 +7257,8 @@ export const AdminDashboard: React.FC<{
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+              <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                   <tr>
@@ -7090,12 +7341,19 @@ export const AdminDashboard: React.FC<{
                         <select
                           aria-label={`Visibility for ${prop.title}`}
                           value={prop.publishStatus}
-                          onChange={(e) =>
-                            void updatePropertyPublishStatus(
-                              prop.id,
-                              e.target.value as PublishStatus
-                            )
-                          }
+                          onChange={(e) => {
+                            const nextStatus = e.target.value as PublishStatus;
+                            void updatePropertyPublishStatus(prop.id, nextStatus).catch(
+                              (err) => {
+                                setParseError(
+                                  formatFirestoreErrorMessage(
+                                    err,
+                                    `Failed to update visibility for "${prop.title}".`
+                                  )
+                                );
+                              }
+                            );
+                          }}
                           className="h-8 px-2 text-xs border border-slate-200 rounded bg-white text-slate-800"
                         >
                           <option value="published">Published</option>
@@ -7110,6 +7368,7 @@ export const AdminDashboard: React.FC<{
                             disabled={togglingSiteId === prop.id}
                             onClick={async () => {
                               setTogglingSiteId(prop.id);
+                              setParseError(null);
                               try {
                                 const currentlyEnabled = Boolean(prop.microsite?.enabled);
                                 await updatePropertyMicrositeConfig(
@@ -7127,6 +7386,13 @@ export const AdminDashboard: React.FC<{
                                         showMortgageSection:
                                           prop.microsite?.showMortgageSection ?? true,
                                       }
+                                );
+                              } catch (err) {
+                                setParseError(
+                                  formatFirestoreErrorMessage(
+                                    err,
+                                    `Failed to update microsite setting for "${prop.title}".`
+                                  )
                                 );
                               } finally {
                                 setTogglingSiteId(null);
@@ -7192,8 +7458,21 @@ export const AdminDashboard: React.FC<{
                             <button
                               type="button"
                               onClick={() => {
-                                void deletePropertyWithMedia(prop.id);
                                 setConfirmDeleteId(null);
+                                void deletePropertyWithMedia(prop.id)
+                                  .then(() => {
+                                    setSaveMessage(
+                                      `Deleted "${prop.title}" (${prop.id}).`
+                                    );
+                                  })
+                                  .catch((err) => {
+                                    setParseError(
+                                      formatFirestoreErrorMessage(
+                                        err,
+                                        `Failed to delete "${prop.title}".`
+                                      )
+                                    );
+                                  });
                               }}
                               className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded"
                             >
@@ -7215,6 +7494,30 @@ export const AdminDashboard: React.FC<{
                 </tbody>
               </table>
             </div>
+            {(hasMoreProperties || properties.length > 0) && (
+              <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <span className="text-slate-600">
+                  Loaded {properties.length} {properties.length === 1 ? 'development' : 'developments'}
+                  {usingCachedPortfolio ? ' (from local cache)' : ''}
+                </span>
+                {hasMoreProperties && (
+                  <button
+                    type="button"
+                    disabled={loadingMoreProperties}
+                    onClick={() => void handleLoadMoreAdminProperties()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-teal-800 bg-white border border-teal-300 hover:bg-teal-50 rounded-lg transition-colors disabled:opacity-50"
+                  >
+                    {loadingMoreProperties && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    )}
+                    {loadingMoreProperties
+                      ? 'Loading Next 20...'
+                      : `Load More (${PROPERTIES_PAGE_SIZE} per request)`}
+                  </button>
+                )}
+              </div>
+            )}
+            </>
           )}
         </div>
       )}
@@ -7265,9 +7568,22 @@ export const AdminDashboard: React.FC<{
             </p>
           </div>
 
+          {inquiriesError && (
+            <div className="mx-6 mt-4 px-4 py-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
+              <span>{inquiriesError.message}</span>
+              {inquiriesError.code && (
+                <span className="font-mono-nums text-[10px] px-1.5 py-0.5 bg-amber-100 rounded">
+                  {inquiriesError.code}
+                </span>
+              )}
+            </div>
+          )}
+
           {inquiries.length === 0 ? (
             <div className="p-12 text-center text-xs text-slate-500">
-              No buyer inquiries recorded yet.
+              {inquiriesError
+                ? 'Unable to display inquiries while Firestore read error is active.'
+                : 'No buyer inquiries recorded yet.'}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -7305,13 +7621,20 @@ export const AdminDashboard: React.FC<{
                         <select
                           aria-label={`Status for inquiry ${inq.id}`}
                           value={inq.status}
-                          onChange={(e) =>
-                            inq.id &&
-                            void updateInquiryStatus(
-                              inq.id,
-                              e.target.value as InquiryStatus
-                            )
-                          }
+                          onChange={(e) => {
+                            if (!inq.id) return;
+                            const nextStatus = e.target.value as InquiryStatus;
+                            void updateInquiryStatus(inq.id, nextStatus).catch(
+                              (err) => {
+                                setParseError(
+                                  formatFirestoreErrorMessage(
+                                    err,
+                                    'Failed to update inquiry status.'
+                                  )
+                                );
+                              }
+                            );
+                          }}
                           className="h-8 px-2 text-xs border border-slate-200 rounded bg-white"
                         >
                           <option value="new">New</option>
@@ -7581,6 +7904,12 @@ export const AdminDashboard: React.FC<{
                     ))}
                   </div>
                 </div>
+
+                {quickCoverError && (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    {quickCoverError}
+                  </div>
+                )}
 
                 {loadingCoverModalMedia ? (
                   <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">

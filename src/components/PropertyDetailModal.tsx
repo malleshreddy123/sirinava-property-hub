@@ -5,6 +5,7 @@ import {
   Pin,
 } from '@vis.gl/react-google-maps';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
   Box,
@@ -37,6 +38,7 @@ import {
   Share2,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   View,
   X,
   ZoomIn,
@@ -55,6 +57,7 @@ import {
 import {
   fetchPropertyMedia,
   fetchPropertyUnits,
+  formatFirestoreErrorMessage,
   updatePropertyFlatConfigs,
   updatePropertyTowers,
 } from '../services/propertyService';
@@ -219,7 +222,9 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
   }, [property.id, activeTab]);
   const [media, setMedia] = useState<PropertyMediaItem[]>([]);
   const [loadingMedia, setLoadingMedia] = useState(true);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const [liveUnits, setLiveUnits] = useState<Array<Partial<PropertyUnitItem>>>([]);
+  const [unitsError, setUnitsError] = useState<string | null>(null);
   const [selectedConfigId, setSelectedConfigId] = useState<string>(
     property.flatConfigs[0]?.id || ''
   );
@@ -606,6 +611,7 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
   useEffect(() => {
     let active = true;
     setLoadingMedia(true);
+    setMediaError(null);
     fetchPropertyMedia(property.id, isAdmin)
       .then(async (items) => {
         const sanitized = await Promise.all(
@@ -620,7 +626,14 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
         if (active) setMedia(sanitized);
       })
       .catch((err) => {
-        console.error('Failed to load property media:', err);
+        if (active) {
+          setMediaError(
+            formatFirestoreErrorMessage(
+              err,
+              'Unable to load project media gallery from Firestore.'
+            )
+          );
+        }
       })
       .finally(() => {
         if (active) setLoadingMedia(false);
@@ -633,12 +646,21 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
   useEffect(() => {
     let active = true;
     setLiveUnits([]);
+    setUnitsError(null);
     fetchPropertyUnits(property.id, isAdmin)
       .then((items) => {
         if (active) setLiveUnits(items);
       })
-      .catch(() => {
-        if (active) setLiveUnits([]);
+      .catch((err) => {
+        if (active) {
+          setLiveUnits([]);
+          setUnitsError(
+            formatFirestoreErrorMessage(
+              err,
+              'Unable to load persisted unit inventory from Firestore.'
+            )
+          );
+        }
       });
     return () => {
       active = false;
@@ -2595,6 +2617,11 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                   </h3>
                   {loadingMedia ? (
                     <div className="h-64 rounded-xl bg-slate-100 animate-pulse" />
+                  ) : mediaError ? (
+                    <div className="p-4 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-900 flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <span>{mediaError}</span>
+                    </div>
                   ) : layoutSectionGroups.length > 0 ? (
                     <div className="space-y-6">
                       {layoutSectionGroups.map((group) => (
@@ -2684,6 +2711,13 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                     </div>
                   )}
                 </div>
+
+                {unitsError && (
+                  <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <span>{unitsError}</span>
+                  </div>
+                )}
 
                 {(property.landExtent ||
                   (property.roadWidthsFt && property.roadWidthsFt.length > 0) ||
@@ -4192,7 +4226,15 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
 
                 {apiKey ? (
                   mountedHeavySections.location ? (
-                    <div className="h-[320px] rounded-xl overflow-hidden border border-slate-200">
+                    <div className="relative h-[340px] rounded-xl overflow-hidden border border-slate-200 map-spotlight-active shadow-inner">
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 shadow-[inset_0_0_80px_rgba(15,23,42,0.18)] z-[1]"
+                      />
+                      <div className="pointer-events-none absolute top-3 right-3 z-10 px-3 py-1.5 rounded-full bg-slate-950/85 backdrop-blur-sm text-white text-[11px] font-medium shadow-md border border-slate-800 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+                        <span>Property Highlighted · Surroundings Subdued</span>
+                      </div>
                       <GoogleMapView
                         mapId="DEMO_MAP_ID"
                         defaultCenter={{ lat: property.lat, lng: property.lng }}
@@ -4202,16 +4244,34 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                         style={{ width: '100%', height: '100%' }}
                       >
                         <AdvancedMarker position={{ lat: property.lat, lng: property.lng }}>
-                          <Pin
-                            background="#0F766E"
-                            borderColor="#115E59"
-                            glyphColor="#FFFFFF"
-                          />
+                          <div className="property-highlight-marker relative flex flex-col items-center cursor-default select-none">
+                            {/* Radiant pulsing beacon wave halo */}
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-16 h-16 rounded-full property-beacon-wave-active bg-teal-500/40 ring-2 ring-teal-400"
+                            />
+                            {/* High-contrast luxury beacon pin */}
+                            <div className="relative px-3 py-1.5 rounded-full bg-slate-950 text-white border-2 border-amber-400 ring-4 ring-amber-400/40 shadow-[0_12px_28px_rgba(15,23,42,0.65)] flex items-center gap-2 whitespace-nowrap">
+                              <Building2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                              <div className="flex flex-col text-left">
+                                <span className="font-semibold text-xs text-white leading-tight">
+                                  {property.title}
+                                </span>
+                                <span className="text-[10px] text-amber-300 font-mono-nums leading-tight">
+                                  {property.locality} · {property.priceDisplay}
+                                </span>
+                              </div>
+                            </div>
+                            <div
+                              aria-hidden="true"
+                              className="w-2.5 h-2.5 rotate-45 -mt-1.5 bg-slate-950 border-r-2 border-b-2 border-amber-400"
+                            />
+                          </div>
                         </AdvancedMarker>
                       </GoogleMapView>
                     </div>
                   ) : (
-                    <div className="h-[320px] rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center text-xs text-slate-500">
+                    <div className="h-[340px] rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center text-xs text-slate-500">
                       Loading interactive neighborhood map...
                     </div>
                   )

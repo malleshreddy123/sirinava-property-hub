@@ -11,7 +11,10 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
 } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 interface AppletFirebaseConfig {
@@ -51,6 +54,10 @@ const primaryConfig: AppletFirebaseConfig = activeConfig.firestoreDatabaseId
 const primaryDatabaseId =
   primaryConfig.firestoreDatabaseId || 'ai-studio-8b43bad9-c928-4f4b-bb9e-07c1215521d8';
 
+export const PRIMARY_FIREBASE_PROJECT_ID = primaryConfig.projectId;
+export const PRIMARY_FIRESTORE_DATABASE_ID = primaryDatabaseId;
+export const FIREBASE_UPGRADE_URL = `https://console.firebase.google.com/project/${primaryConfig.projectId}/firestore/databases/${primaryDatabaseId}/data?openUpgradeDialog=true`;
+
 const app = initializeApp(primaryConfig);
 
 function createFirestoreDb() {
@@ -59,15 +66,29 @@ function createFirestoreDb() {
       app,
       {
         experimentalForceLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
       },
       primaryDatabaseId
     );
   } catch {
-    return getFirestore(app, primaryDatabaseId);
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+        },
+        primaryDatabaseId
+      );
+    } catch {
+      return getFirestore(app, primaryDatabaseId);
+    }
   }
 }
 
 export const db = createFirestoreDb();
+export const storage = getStorage(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -165,7 +186,7 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection() {
+export async function testConnection() {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await getDocFromServer(doc(db, 'test', 'connection'));
@@ -177,11 +198,9 @@ async function testConnection() {
           await new Promise((resolve) => setTimeout(resolve, 1500));
           continue;
         }
-        console.error('Please check your Firebase configuration.');
+        console.warn('Firestore connection check detected offline state.');
       }
       return;
     }
   }
 }
-
-void testConnection();

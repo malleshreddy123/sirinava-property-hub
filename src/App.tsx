@@ -1,15 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
+  AlertTriangle,
   BarChart3,
   BellRing,
   Building2,
   ChevronRight,
   Compass,
   GitCompareArrows,
+  Loader2,
   Map as MapIcon,
   MapPin,
+  RefreshCw,
   ShieldCheck,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -44,9 +49,13 @@ import {
   deletePriceAlert,
   deleteRecentSearch,
   fetchPropertyById,
+  fetchPublishedPropertiesPage,
+  FirestoreUiError,
+  formatFirestoreErrorMessage,
+  PROPERTIES_PAGE_SIZE,
   saveRecentSearch,
   subscribePriceAlerts,
-  subscribePublishedProperties,
+  subscribePropertyCacheUpdates,
   subscribeRecentSearches,
   subscribeSavedProperties,
   toggleSaveProperty,
@@ -155,6 +164,15 @@ const SirinavaWorkspace: React.FC = () => {
   const [viewMode, setViewMode] = useState<ExplorerViewMode>('split');
   const [properties, setProperties] = useState<PropertyRecord[]>([]);
   const [loadingProps, setLoadingProps] = useState(true);
+  const [loadingMoreProps, setLoadingMoreProps] = useState(false);
+  const [hasMoreProps, setHasMoreProps] = useState(false);
+  const [propsCursor, setPropsCursor] = useState<QueryDocumentSnapshot<DocumentData, DocumentData> | null>(null);
+  const [propsError, setPropsError] = useState<FirestoreUiError | null>(null);
+  const [usingCachedProps, setUsingCachedProps] = useState(false);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [deepLinkError, setDeepLinkError] = useState<string | null>(null);
   const [savedIds, setSavedIds] = useState<string[]>([]);
   const [recentSearches, setRecentSearches] = useState<RecentSearchRecord[]>(() =>
     loadGuestRecentSearches()
@@ -257,14 +275,102 @@ const SirinavaWorkspace: React.FC = () => {
     });
   }, [authReady, user, profile, isAdmin]);
 
-  useEffect(() => {
+  const loadPublishedProperties = useCallback(async (forceRefresh = false) => {
     setLoadingProps(true);
-    const unsub = subscribePublishedProperties((items) => {
-      setProperties(items);
+    try {
+      const result = await fetchPublishedPropertiesPage({
+        pageSize: PROPERTIES_PAGE_SIZE,
+        forceRefresh,
+      });
+      setProperties(result.items);
+      setPropsCursor(result.nextCursor);
+      setHasMoreProps(result.hasMore);
+      setUsingCachedProps(result.fromCache);
+      setPropsError(result.error ?? null);
+    } catch (err) {
+      setPropsError({
+        kind: 'unknown',
+        code: 'firestore-error',
+        message: formatFirestoreErrorMessage(err, 'Unable to load published properties.'),
+        rawMessage: err instanceof Error ? err.message : String(err),
+        operation: 'list' as never,
+        path: 'properties',
+      });
+    } finally {
       setLoadingProps(false);
-    });
-    return () => unsub();
+    }
   }, []);
+
+  const handleLoadMoreProperties = useCallback(async () => {
+    if (loadingMoreProps || !hasMoreProps || !propsCursor) return;
+    setLoadingMoreProps(true);
+    try {
+      const result = await fetchPublishedPropertiesPage({
+        pageSize: PROPERTIES_PAGE_SIZE,
+        cursor: propsCursor,
+        forceRefresh: true,
+      });
+      if (result.items.length > 0) {
+        setProperties((prev) => {
+          const seen = new Set(prev.map((p) => p.id));
+          return [...prev, ...result.items.filter((p) => !seen.has(p.id))];
+        });
+      }
+      setPropsCursor(result.nextCursor);
+      setHasMoreProps(result.hasMore);
+      setPropsError(result.error ?? null);
+    } finally {
+      setLoadingMoreProps(false);
+    }
+  }, [loadingMoreProps, hasMoreProps, propsCursor]);
+
+  useEffect(() => {
+    void loadPublishedProperties(false);
+  }, [loadPublishedProperties]);
+
+  useEffect(() => {
+    const unsubCache = subscribePropertyCacheUpdates((event) => {
+      if (event.type === 'upsert') {
+        const prop = event.property;
+        setProperties((prev) => {
+          const filtered = prev.filter((p) => p.id !== prop.id);
+          return prop.publishStatus === 'published' ? [prop, ...filtered] : filtered;
+        });
+        setSelectedProperty((prev) =>
+          prev && prev.id === prop.id ? prop : prev
+        );
+        setMicrositeProperty((prev) =>
+          prev && prev.id === prop.id ? prop : prev
+        );
+      } else if (event.type === 'delete') {
+        setProperties((prev) => prev.filter((p) => p.id !== event.propertyId));
+      }
+    });
+    return () => unsubCache();
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      setIsOffline(false);
+      setPropsError((prev) => {
+        if (prev?.kind === 'offline') {
+          void loadPublishedProperties(true);
+          return null;
+        }
+        return prev;
+      });
+    };
+    const handleOffline = () => {
+      setIsOffline(true);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [loadPublishedProperties]);
 
   useEffect(() => {
     if (!user) {
@@ -586,13 +692,23 @@ const SirinavaWorkspace: React.FC = () => {
           setMicrositeProperty(matched);
           setSelectedProperty(null);
         } else if (!matched) {
-          void fetchPropertyById(siteId).then((fetched) => {
-            if (fetched && (fetched.microsite?.enabled || isAdmin)) {
-              setRecentlyViewedIds(recordNavigationHistory(fetched.id));
-              setMicrositeProperty(fetched);
-              setSelectedProperty(null);
-            }
-          });
+          void fetchPropertyById(siteId)
+            .then((fetched) => {
+              if (fetched && (fetched.microsite?.enabled || isAdmin)) {
+                setRecentlyViewedIds(recordNavigationHistory(fetched.id));
+                setMicrositeProperty(fetched);
+                setSelectedProperty(null);
+                setDeepLinkError(null);
+              }
+            })
+            .catch((err) => {
+              setDeepLinkError(
+                formatFirestoreErrorMessage(
+                  err,
+                  `Unable to load microsite "${siteId}" from Firestore.`
+                )
+              );
+            });
         }
       }
       return;
@@ -605,13 +721,24 @@ const SirinavaWorkspace: React.FC = () => {
         if (matched) {
           setRecentlyViewedIds(recordNavigationHistory(matched.id));
           setSelectedProperty(matched);
+          setDeepLinkError(null);
         } else {
-          void fetchPropertyById(propId).then((fetched) => {
-            if (fetched) {
-              setRecentlyViewedIds(recordNavigationHistory(fetched.id));
-              setSelectedProperty(fetched);
-            }
-          });
+          void fetchPropertyById(propId)
+            .then((fetched) => {
+              if (fetched) {
+                setRecentlyViewedIds(recordNavigationHistory(fetched.id));
+                setSelectedProperty(fetched);
+                setDeepLinkError(null);
+              }
+            })
+            .catch((err) => {
+              setDeepLinkError(
+                formatFirestoreErrorMessage(
+                  err,
+                  `Unable to load property "${propId}" from Firestore.`
+                )
+              );
+            });
         }
       }
     }
@@ -1721,6 +1848,74 @@ const SirinavaWorkspace: React.FC = () => {
         </div>
       )}
 
+      {(isOffline || propsError || deepLinkError) && activeSection !== 'admin' && (
+        <div
+          role="alert"
+          className={`border-b px-6 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3 ${
+            isOffline || propsError?.kind === 'offline'
+              ? 'bg-slate-900 border-slate-800 text-slate-100'
+              : propsError?.kind === 'quota-exceeded'
+                ? 'bg-amber-50 border-amber-200 text-amber-950'
+                : 'bg-red-50 border-red-200 text-red-900'
+          }`}
+        >
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+            {isOffline || propsError?.kind === 'offline' ? (
+              <WifiOff className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+            )}
+            <div className="min-w-0">
+              <span className="font-semibold">
+                {isOffline || propsError?.kind === 'offline'
+                  ? 'Offline Mode: '
+                  : propsError?.kind === 'quota-exceeded'
+                    ? 'Firestore Quota Exceeded: '
+                    : propsError?.kind === 'permission-denied'
+                      ? 'Firestore Access Denied: '
+                      : 'Firestore Error: '}
+              </span>
+              <span className="break-words">
+                {deepLinkError ||
+                  propsError?.message ||
+                  'Your browser appears to be offline. Live Firestore sync is paused.'}
+              </span>
+              {usingCachedProps && properties.length > 0 && (
+                <span className="ml-2 inline-block px-1.5 py-0.5 text-[10px] font-medium rounded bg-black/10">
+                  Showing {properties.length} cached{' '}
+                  {properties.length === 1 ? 'property' : 'properties'}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {propsError?.upgradeUrl && isAdmin && (
+              <a
+                href={propsError.upgradeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 text-[11px] font-semibold bg-amber-900 text-white hover:bg-amber-950 rounded transition-colors"
+              >
+                Upgrade Firebase Plan
+              </a>
+            )}
+            <button
+              type="button"
+              disabled={loadingProps}
+              onClick={() => {
+                setDeepLinkError(null);
+                void loadPublishedProperties(true);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white text-slate-900 border border-slate-300 hover:bg-slate-100 rounded transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${loadingProps ? 'animate-spin' : ''}`} />
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+
       {selectedProperty ? (
         <main className="flex-1 flex flex-col">
           <PropertyDetailModal
@@ -2196,21 +2391,39 @@ const SirinavaWorkspace: React.FC = () => {
                       <p className="text-xs font-semibold text-slate-900">
                         {activeSection === 'saved'
                           ? 'No saved properties match these filters'
-                          : properties.length === 0
-                            ? 'No properties published yet'
-                            : `No properties match ${
-                                filters.query.trim()
-                                  ? `"${filters.query.trim()}"`
-                                  : filters.city !== 'all'
-                                    ? filters.city
-                                    : 'current filters'
-                              }`}
+                          : properties.length === 0 && (propsError || isOffline)
+                            ? propsError?.kind === 'quota-exceeded'
+                              ? 'Firestore daily quota exceeded'
+                              : isOffline || propsError?.kind === 'offline'
+                                ? 'You appear to be offline'
+                                : 'Unable to load properties from Firestore'
+                            : properties.length === 0
+                              ? 'No properties published yet'
+                              : `No properties match ${
+                                  filters.query.trim()
+                                    ? `"${filters.query.trim()}"`
+                                    : filters.city !== 'all'
+                                      ? filters.city
+                                      : 'current filters'
+                                }`}
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Centered on Kokapet, Hyderabad · Adjust filters or view all listings.
+                        {properties.length === 0 && propsError
+                          ? propsError.message
+                          : 'Centered on Kokapet, Hyderabad · Adjust filters or view all listings.'}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
+                      {properties.length === 0 && (propsError || isOffline) && (
+                        <button
+                          type="button"
+                          onClick={() => void loadPublishedProperties(true)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          Retry
+                        </button>
+                      )}
                       {filters.query.trim() && hyderabadCount > 0 && (
                         <button
                           type="button"
@@ -2243,6 +2456,53 @@ const SirinavaWorkspace: React.FC = () => {
                     </div>
                   </div>
                 )}
+              </div>
+            ) : properties.length === 0 && (propsError || isOffline) ? (
+              <div className="bg-white border border-amber-200 rounded-xl p-10 text-center max-w-xl mx-auto my-8">
+                {isOffline || propsError?.kind === 'offline' ? (
+                  <WifiOff className="w-9 h-9 text-amber-600 mx-auto mb-3" />
+                ) : (
+                  <AlertTriangle className="w-9 h-9 text-amber-600 mx-auto mb-3" />
+                )}
+                <h2 className="font-display text-lg font-semibold text-slate-950 mb-1.5">
+                  {isOffline || propsError?.kind === 'offline'
+                    ? 'You Are Offline'
+                    : propsError?.kind === 'quota-exceeded'
+                      ? 'Firestore Daily Quota Exceeded'
+                      : propsError?.kind === 'permission-denied'
+                        ? 'Firestore Permission Denied'
+                        : 'Unable to Load Property Listings'}
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed mb-4 break-words">
+                  {propsError?.message ||
+                    'Your device is currently offline and no cached properties are available locally.'}
+                </p>
+                {propsError?.code && (
+                  <p className="text-[11px] font-mono text-slate-500 mb-5">
+                    Error code: {propsError.code}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={loadingProps}
+                    onClick={() => void loadPublishedProperties(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingProps ? 'animate-spin' : ''}`} />
+                    Retry Loading Properties
+                  </button>
+                  {propsError?.upgradeUrl && isAdmin && (
+                    <a
+                      href={propsError.upgradeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-2 text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-300 hover:bg-amber-200 rounded-lg transition-colors"
+                    >
+                      Upgrade Firebase Quota
+                    </a>
+                  )}
+                </div>
               </div>
             ) : properties.length === 0 || (effectiveViewMode === 'grid' && filteredProperties.length === 0) ? (
               <div className="space-y-8">
@@ -2382,6 +2642,22 @@ const SirinavaWorkspace: React.FC = () => {
                     />
                   ))}
                 </div>
+
+                {hasMoreProps && activeSection !== 'saved' && (
+                  <div className="flex flex-col items-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      disabled={loadingMoreProps}
+                      onClick={() => void handleLoadMoreProperties()}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-teal-900 bg-white border border-slate-300 hover:border-teal-700 hover:bg-teal-50 rounded-lg transition-colors disabled:opacity-50 shadow-xs"
+                    >
+                      {loadingMoreProps && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      {loadingMoreProps
+                        ? 'Loading Next 20 Properties...'
+                        : `Load More Properties (Showing ${properties.length})`}
+                    </button>
+                  </div>
+                )}
 
                 {activeSection !== 'saved' && properties.length > 0 && (
                   <TopAreasSection
@@ -2599,6 +2875,22 @@ const SirinavaWorkspace: React.FC = () => {
                           onHover={setHighlightedPropertyId}
                         />
                       ))
+                    )}
+
+                    {hasMoreProps && activeSection !== 'saved' && (
+                      <div className="pt-2 pb-1 flex justify-center">
+                        <button
+                          type="button"
+                          disabled={loadingMoreProps}
+                          onClick={() => void handleLoadMoreProperties()}
+                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-teal-900 bg-white border border-slate-300 hover:border-teal-700 hover:bg-teal-50 rounded-lg transition-colors disabled:opacity-50"
+                        >
+                          {loadingMoreProps && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          {loadingMoreProps
+                            ? 'Loading next 20...'
+                            : `Load More Properties (${properties.length} loaded)`}
+                        </button>
+                      </div>
                     )}
 
                     {splitSimilarFeed.items.length > 0 && (

@@ -24,8 +24,9 @@ import {
 const VISITOR_ID_STORAGE_KEY = 'sirinava_visitor_id_v1';
 const SESSION_STATE_STORAGE_KEY = 'sirinava_visitor_session_v1';
 const IDLE_CUTOFF_MS = 60_000;
-const PERIODIC_FLUSH_MS = 15_000;
-const INITIAL_START_DELAY_MS = 1_200;
+const PERIODIC_FLUSH_MS = 60_000;
+const INITIAL_START_DELAY_MS = 3_000;
+let visitorQuotaCooldownUntil = 0;
 
 const BOT_UA_RE =
   /bot|crawler|spider|slurp|googlebot|bingbot|yandex|baiduspider|facebookexternalhit|whatsapp|slackbot|linkedinbot|twitterbot|discordbot|headlesschrome/i;
@@ -314,6 +315,7 @@ function sanitizeProjectView(item: VisitorProjectEngagement): VisitorProjectEnga
 function persistRuntimeNow(): void {
   if (!runtime.initialized || runtime.disabled || !runtime.dirty) return;
   if (!runtime.sessionId || !runtime.visitorId || !runtime.sessionToken) return;
+  if (Date.now() < visitorQuotaCooldownUntil) return;
 
   // Ensure auth UID matches Firestore current user before sending write
   const liveUid = auth.currentUser?.uid || null;
@@ -471,11 +473,13 @@ function persistRuntimeNow(): void {
       }
     })
     .catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      const lower = msg.toLowerCase();
+      if (lower.includes('quota') || lower.includes('resource-exhausted') || lower.includes('exhausted')) {
+        visitorQuotaCooldownUntil = Date.now() + 10 * 60_000;
+      }
       // Analytics tracking must never crash the user's browsing experience
-      console.warn(
-        '[visitorTracking] sync skipped:',
-        err instanceof Error ? err.message : String(err)
-      );
+      console.warn('[visitorTracking] sync skipped:', msg);
     });
 }
 

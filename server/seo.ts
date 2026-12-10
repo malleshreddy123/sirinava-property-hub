@@ -65,6 +65,9 @@ import { getSanitizedPropertyMetrics } from '../src/utils/propertyMetrics';
 import {
   fetchPublishedProperties,
   fetchPublishedPropertyById,
+  getCachedPublishedPropertiesIfWarm,
+  getCachedPublishedPropertyIfWarm,
+  invalidateServerPropertiesCache,
   resolveRequestBaseUrl,
   sendSafeFeedImage,
   toIsoTimestamp,
@@ -73,62 +76,19 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const ROOT_DIR = path.resolve(path.dirname(__filename), '..');
 
-const SITEMAP_CACHE_TTL_MS = 5 * 60 * 1000;
-const PROJECT_CACHE_TTL_MS = 60 * 1000;
-
-let sitemapProjectsCache: {
-  expiresAt: number;
-  items: PropertyRecord[];
-} | null = null;
-
-const projectLookupCache = new Map<
-  string,
-  { expiresAt: number; property: PropertyRecord | null }
->();
-
 export function invalidateSeoCaches(propertyId?: string): void {
-  sitemapProjectsCache = null;
-  if (propertyId && propertyId.trim()) {
-    projectLookupCache.delete(propertyId.trim());
-  } else {
-    projectLookupCache.clear();
-  }
+  invalidateServerPropertiesCache(propertyId);
 }
 
 async function getCachedPublishedProperties(): Promise<PropertyRecord[]> {
-  const now = Date.now();
-  if (sitemapProjectsCache && sitemapProjectsCache.expiresAt > now) {
-    return sitemapProjectsCache.items;
-  }
-  const items = await fetchPublishedProperties();
-  sitemapProjectsCache = {
-    expiresAt: now + SITEMAP_CACHE_TTL_MS,
-    items,
-  };
-  for (const item of items) {
-    projectLookupCache.set(item.id, {
-      expiresAt: now + PROJECT_CACHE_TTL_MS,
-      property: item,
-    });
-  }
-  return items;
+  return fetchPublishedProperties({ fallbackToStaleOnError: true });
 }
 
 async function getCachedPublishedPropertyById(
   propertyId: string
 ): Promise<PropertyRecord | null> {
   if (!VALID_SEO_ID_RE.test(propertyId)) return null;
-  const now = Date.now();
-  const cached = projectLookupCache.get(propertyId);
-  if (cached && cached.expiresAt > now) {
-    return cached.property;
-  }
-  const property = await fetchPublishedPropertyById(propertyId);
-  projectLookupCache.set(propertyId, {
-    expiresAt: now + PROJECT_CACHE_TTL_MS,
-    property,
-  });
-  return property;
+  return fetchPublishedPropertyById(propertyId, { fallbackToStaleOnError: true });
 }
 
 function escapeHtml(value: string): string {
@@ -293,6 +253,7 @@ export function createSeoRedirectMiddleware(): express.RequestHandler {
     }
 
     // 4. Permanent 301 redirect for changed / legacy project or microsite slugs
+    // Avoid uncached Firestore reads on ordinary human browser reloads; check live Firestore for crawlers or warm cache only.
     const projMatch = reqPath.match(/^\/(projects|site)\/([a-zA-Z0-9_-]{1,128})$/);
     if (projMatch) {
       const routeKind = projMatch[1] as 'projects' | 'site';
@@ -300,9 +261,17 @@ export function createSeoRedirectMiddleware(): express.RequestHandler {
       const lowerSlug = rawSlug.toLowerCase();
       const normalizedSlug = slugifyEntity(rawSlug);
       try {
-        const directMatch = await getCachedPublishedPropertyById(rawSlug);
-        if (!directMatch) {
-          const allPublished = await getCachedPublishedProperties();
+        const isCrawler = isCrawlerUserAgent(req);
+        const warmMatch = getCachedPublishedPropertyIfWarm(rawSlug);
+        const directMatch = warmMatch
+          ? warmMatch
+          : isCrawler
+            ? await getCachedPublishedPropertyById(rawSlug)
+            : null;
+        if (!directMatch && (isCrawler || getCachedPublishedPropertiesIfWarm() !== null)) {
+          const allPublished =
+            getCachedPublishedPropertiesIfWarm() ??
+            (await getCachedPublishedProperties());
           const aliasTarget = allPublished.find((prop) => {
             if (prop.id.toLowerCase() === lowerSlug) return true;
             const aliases = resolveSeoSlugAliasesForProperty(prop);
@@ -330,7 +299,16 @@ const CRAWLER_USER_AGENT_RE =
 
 function isCrawlerUserAgent(req: express.Request): boolean {
   const ua = (req.get('user-agent') || '').trim();
-  if (!ua) return true;
+  if (!ua) return false;
+  // Standard desktop and mobile browsers should never be treated as crawler bots
+  if (
+    /Mozilla\/5\.0/i.test(ua) &&
+    !/googlebot|bingbot|slurp|duckduckbot|baiduspider|yandexbot|applebot|facebookexternalhit|twitterbot|linkedinbot|whatsapp|telegrambot|discordbot|slackbot|lighthouse|chrome-lighthouse|gptbot|oai-searchbot|chatgpt-user|claudebot|anthropic-ai|perplexitybot|ccbot|semrushbot|ahrefsbot/i.test(
+      ua
+    )
+  ) {
+    return false;
+  }
   return CRAWLER_USER_AGENT_RE.test(ua);
 }
 
@@ -779,9 +757,19 @@ export async function injectSeoIntoHtml(
   let robotsContent = 'index, follow, max-image-preview:large';
   let ssrBodyHtml = '';
 
+  const isCrawler = isCrawlerUserAgent(req);
   let cachedProjects: PropertyRecord[] = [];
   const loadPublishedList = async () => {
     if (cachedProjects.length > 0) return cachedProjects;
+    const warm = getCachedPublishedPropertiesIfWarm();
+    if (warm) {
+      cachedProjects = warm;
+      return cachedProjects;
+    }
+    if (!isCrawler) {
+      // Avoid triggering uncached Firestore reads on human page reloads; the client SPA manages paginated cached loading.
+      return [];
+    }
     try {
       cachedProjects = await getCachedPublishedProperties();
     } catch {
@@ -892,7 +880,12 @@ export async function injectSeoIntoHtml(
     }
   } else if (parsed.mode !== 'home' && parsed.propertyId) {
     try {
-      const property = await getCachedPublishedPropertyById(parsed.propertyId);
+      const warmProperty = getCachedPublishedPropertyIfWarm(parsed.propertyId);
+      const property = warmProperty
+        ? warmProperty
+        : isCrawler
+          ? await getCachedPublishedPropertyById(parsed.propertyId)
+          : null;
       if (property) {
         const effectiveMode: 'project' | 'microsite' =
           parsed.mode === 'microsite' && property.microsite?.enabled
@@ -915,16 +908,23 @@ export async function injectSeoIntoHtml(
           baseUrl,
           dateModified: toIsoTimestamp(property.updatedAt),
         });
-        const allPublished = await loadPublishedList();
-        ssrBodyHtml = renderSsrProjectSnapshot({
-          property,
-          mode: effectiveMode,
-          imageUrl,
-          allPublished,
-        });
-      } else {
+        if (isCrawler) {
+          const allPublished = await loadPublishedList();
+          ssrBodyHtml = renderSsrProjectSnapshot({
+            property,
+            mode: effectiveMode,
+            imageUrl,
+            allPublished,
+          });
+        }
+      } else if (isCrawler) {
         robotsContent = 'noindex, follow';
         canonicalUrl = `${baseUrl}/`;
+      } else {
+        canonicalUrl =
+          parsed.mode === 'microsite'
+            ? `${baseUrl}${getCanonicalMicrositePath(parsed.propertyId)}`
+            : `${baseUrl}${getCanonicalProjectPath(parsed.propertyId)}`;
       }
     } catch (err) {
       console.warn(
@@ -933,7 +933,6 @@ export async function injectSeoIntoHtml(
       );
     }
   } else {
-    const projects = await loadPublishedList();
     const sectionMeta = parsed.sectionKey
       ? SECTION_SEO_OVERRIDES[parsed.sectionKey]
       : undefined;
@@ -947,16 +946,18 @@ export async function injectSeoIntoHtml(
         robotsContent = 'noindex, follow';
       }
     }
-    if (robotsContent.startsWith('index')) {
-      ssrBodyHtml =
-        parsed.sectionKey === 'insights'
-          ? renderSsrInsightsHubSnapshot()
-          : renderSsrHomeSnapshot({
-              projects,
-              baseUrl,
-              sectionTitle: sectionMeta?.title,
-              sectionDescription: sectionMeta?.description,
-            });
+    if (robotsContent.startsWith('index') && isCrawlerUserAgent(req)) {
+      if (parsed.sectionKey === 'insights') {
+        ssrBodyHtml = renderSsrInsightsHubSnapshot();
+      } else {
+        const projects = await loadPublishedList();
+        ssrBodyHtml = renderSsrHomeSnapshot({
+          projects,
+          baseUrl,
+          sectionTitle: sectionMeta?.title,
+          sectionDescription: sectionMeta?.description,
+        });
+      }
     }
   }
 
@@ -1341,26 +1342,17 @@ export function registerSeoRoutes(app: express.Express) {
     }
   });
 
-  // Immediate XML sitemap & SSR cache invalidation on publishing/updating/deleting
-  app.post('/api/seo/revalidate', async (req, res) => {
+  // Immediate XML sitemap & SSR cache invalidation on publishing/updating/deleting (lazy refresh)
+  app.post('/api/seo/revalidate', (req, res) => {
     const propertyId =
       typeof req.body?.propertyId === 'string' && VALID_SEO_ID_RE.test(req.body.propertyId.trim())
         ? req.body.propertyId.trim()
         : undefined;
     invalidateSeoCaches(propertyId);
-    try {
-      const items = await getCachedPublishedProperties();
-      return res.json({
-        ok: true,
-        revalidatedAt: new Date().toISOString(),
-        publishedCount: items.length,
-      });
-    } catch {
-      return res.json({
-        ok: true,
-        revalidatedAt: new Date().toISOString(),
-      });
-    }
+    return res.json({
+      ok: true,
+      revalidatedAt: new Date().toISOString(),
+    });
   });
 
   // Descriptive SEO image route (/api/seo/images/:projectId/:descriptive-slug.jpg)

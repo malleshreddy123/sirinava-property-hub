@@ -21,7 +21,10 @@ import {
   ShieldQuestion,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { fetchPropertyMedia } from '../services/propertyService';
+import {
+  fetchPropertyMedia,
+  formatFirestoreErrorMessage,
+} from '../services/propertyService';
 import { PropertyMediaItem, PropertyRecord } from '../types/property';
 import { parseApiJsonResponse } from '../utils/apiResponse';
 import {
@@ -235,24 +238,36 @@ export const ReraDocumentsViewer: React.FC<ReraDocumentsViewerProps> = ({
     preloadedMedia || []
   );
   const [loadingMedia, setLoadingMedia] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
 
   useEffect(() => {
     if (preloadedMedia && preloadedMedia.length > 0) {
       setPropertyMedia(preloadedMedia);
+      setMediaError(null);
       return;
     }
     if (!matchedProperty) {
       setPropertyMedia([]);
+      setMediaError(null);
       return;
     }
     let active = true;
     setLoadingMedia(true);
+    setMediaError(null);
     fetchPropertyMedia(matchedProperty.id, isAdmin)
       .then((items) => {
         if (active) setPropertyMedia(items);
       })
-      .catch(() => {
-        if (active) setPropertyMedia([]);
+      .catch((err) => {
+        if (active) {
+          setPropertyMedia([]);
+          setMediaError(
+            formatFirestoreErrorMessage(
+              err,
+              'Unable to load sanctioned plan images from Firestore.'
+            )
+          );
+        }
       })
       .finally(() => {
         if (active) setLoadingMedia(false);
@@ -883,6 +898,12 @@ export const ReraDocumentsViewer: React.FC<ReraDocumentsViewerProps> = ({
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-700" />
                 )}
               </div>
+
+              {mediaError && (
+                <div className="px-2.5 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                  {mediaError}
+                </div>
+              )}
 
               <div className="space-y-1.5 max-h-[260px] overflow-y-auto pr-0.5">
                 <button

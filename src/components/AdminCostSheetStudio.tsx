@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
   FileDown,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   fetchPropertyUnits,
+  formatFirestoreErrorMessage,
   upsertPropertyUnitDetails,
 } from '../services/propertyService';
 import {
@@ -86,6 +88,7 @@ export const AdminCostSheetStudio: React.FC<AdminCostSheetStudioProps> = ({
   );
   const [unitsFetchEpoch, setUnitsFetchEpoch] = useState(0);
   const [loadingUnits, setLoadingUnits] = useState(false);
+  const [unitsError, setUnitsError] = useState<string | null>(null);
 
   const selectedProperty = useMemo(
     () =>
@@ -103,10 +106,12 @@ export const AdminCostSheetStudio: React.FC<AdminCostSheetStudioProps> = ({
   useEffect(() => {
     if (!selectedProperty?.id) {
       setPersistedUnits([]);
+      setUnitsError(null);
       return;
     }
     let active = true;
     setLoadingUnits(true);
+    setUnitsError(null);
     fetchPropertyUnits(selectedProperty.id, true)
       .then((rows) => {
         if (active) {
@@ -114,10 +119,16 @@ export const AdminCostSheetStudio: React.FC<AdminCostSheetStudioProps> = ({
           setUnitsFetchEpoch((e) => e + 1);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (active) {
           setPersistedUnits([]);
           setUnitsFetchEpoch((e) => e + 1);
+          setUnitsError(
+            formatFirestoreErrorMessage(
+              err,
+              'Unable to load persisted unit inventory from Firestore.'
+            )
+          );
         }
       })
       .finally(() => {
@@ -794,6 +805,13 @@ export const AdminCostSheetStudio: React.FC<AdminCostSheetStudioProps> = ({
             {categoryAvailableCounts[selectedSellerFilter]})
           </button>
         </div>
+
+        {unitsError && (
+          <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>{unitsError}</span>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           {/* Project */}

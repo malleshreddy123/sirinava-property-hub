@@ -1762,7 +1762,15 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
           </div>
 
           <div className="lg:col-span-7">
-            <div className={`h-[360px] sm:h-[440px] rounded-2xl overflow-hidden border ${palette.border} bg-slate-900`}>
+            <div className={`relative h-[360px] sm:h-[440px] rounded-2xl overflow-hidden border ${palette.border} bg-slate-900 map-spotlight-active shadow-inner`}>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 shadow-[inset_0_0_90px_rgba(15,23,42,0.22)] z-[1]"
+              />
+              <div className="pointer-events-none absolute top-3 right-3 z-10 px-3 py-1.5 rounded-full bg-slate-950/85 backdrop-blur-sm text-white text-[11px] font-medium shadow-md border border-slate-800 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+                <span>Property Spotlight · Surroundings Subdued</span>
+              </div>
               {apiKey ? (
                 <GoogleMapView
                   defaultCenter={{ lat: property.lat, lng: property.lng }}
@@ -1776,11 +1784,31 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
                     position={{ lat: property.lat, lng: property.lng }}
                     title={property.title}
                   >
-                    <Pin
-                      background={palette.isDark ? '#C9A461' : '#0F3D32'}
-                      glyphColor="#FFFFFF"
-                      borderColor="#FFFFFF"
-                    />
+                    <div className="property-highlight-marker relative flex flex-col items-center cursor-default select-none">
+                      {/* Radiant pulsing beacon wave halo */}
+                      <div
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-16 h-16 rounded-full property-beacon-wave-active ${
+                          palette.isDark ? 'bg-amber-400/40 ring-2 ring-amber-400' : 'bg-teal-500/40 ring-2 ring-teal-400'
+                        }`}
+                      />
+                      {/* High-contrast luxury beacon pin */}
+                      <div className="relative px-3 py-1.5 rounded-full bg-slate-950 text-white border-2 border-amber-400 ring-4 ring-amber-400/40 shadow-[0_12px_28px_rgba(15,23,42,0.7)] flex items-center gap-2 whitespace-nowrap">
+                        <Building2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        <div className="flex flex-col text-left">
+                          <span className="font-semibold text-xs text-white leading-tight">
+                            {property.title}
+                          </span>
+                          <span className="text-[10px] text-amber-300 font-mono-nums leading-tight">
+                            {property.locality} · {property.priceDisplay}
+                          </span>
+                        </div>
+                      </div>
+                      <div
+                        aria-hidden="true"
+                        className="w-2.5 h-2.5 rotate-45 -mt-1.5 bg-slate-950 border-r-2 border-b-2 border-amber-400"
+                      />
+                    </div>
                   </AdvancedMarker>
                 </GoogleMapView>
               ) : (

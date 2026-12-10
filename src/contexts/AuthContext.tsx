@@ -242,7 +242,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
         }
       } catch (err) {
-        console.error('Failed to resolve user profile:', err);
+        console.warn('Failed to resolve user profile:', err);
       } finally {
         setAuthReady(true);
       }
