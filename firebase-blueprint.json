@@ -1,0 +1,290 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account metadata with strict role separation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "photoURL": { "type": "string", "maxLength": 600 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "SavedProperty": {
+      "title": "SavedProperty",
+      "description": "Shortlisted property reference inside a user's private saved subcollection.",
+      "type": "object",
+      "properties": {
+        "propertyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "savedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["propertyId", "title", "savedAt"]
+    },
+    "RecentSearch": {
+      "title": "RecentSearch",
+      "description": "Saved search and filter configuration inside a user's private recentSearches subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "signature": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "resultCount": { "type": "number" },
+        "filters": { "type": "object" },
+        "searchedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "signature", "label", "resultCount", "filters", "searchedAt"]
+    },
+    "PriceAlert": {
+      "title": "PriceAlert",
+      "description": "User-configured price and filter alert rule stored inside a user's private priceAlerts subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "active": { "type": "boolean" },
+        "targetMaxPrice": { "type": "number" },
+        "targetMaxRatePerSqFt": { "type": "number" },
+        "filters": { "type": "object" },
+        "knownMatchingIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "active", "targetMaxPrice", "targetMaxRatePerSqFt", "filters", "knownMatchingIds", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Explicit admin allowlist record for RBAC verification.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "Property": {
+      "title": "Property",
+      "description": "Real-estate development listing parsed from brochure and cost sheet.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "developer": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "propertyType": { "type": "string", "enum": ["Apartment", "Villa", "Penthouse", "Plot", "Mixed-Use"] },
+        "possessionStatus": { "type": "string", "enum": ["Ready to Move", "Under Construction", "New Launch"] },
+        "publishStatus": { "type": "string", "enum": ["published", "draft", "sold_out"] },
+        "reraId": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 2500 },
+        "address": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "locality": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "minPrice": { "type": "number" },
+        "maxPrice": { "type": "number" },
+        "priceDisplay": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "minAreaSqFt": { "type": "number" },
+        "maxAreaSqFt": { "type": "number" },
+        "totalUnits": { "type": "number" },
+        "totalTowers": { "type": "number" },
+        "landExtent": { "type": "string", "maxLength": 80 },
+        "roadWidthsFt": { "type": "array" },
+        "hasClubhouse": { "type": "boolean" },
+        "isGroupBuyEnabled": { "type": "boolean" },
+        "groupBuyMaxSavings": { "type": "string", "maxLength": 40 },
+        "googleMapsUrl": { "type": "string", "maxLength": 500 },
+        "virtualTourUrl": { "type": "string", "maxLength": 800 },
+        "walkthroughVideoUrl": { "type": "string", "maxLength": 800 },
+        "coverImage": { "type": "string", "maxLength": 250000 },
+        "bhkOptions": { "type": "array" },
+        "towers": { "type": "array" },
+        "flatConfigs": { "type": "array" },
+        "costSheet": { "type": "object" },
+        "locationHighlights": { "type": "array" },
+        "amenities": { "type": "array" },
+        "categorizedAmenities": { "type": "object" },
+        "specifications": { "type": "array" },
+        "paymentPlans": { "type": "array" },
+        "approvedBanks": { "type": "array" },
+        "builderAbout": { "type": "string", "maxLength": 2000 },
+        "builderExperienceYears": { "type": "number" },
+        "builderLocations": { "type": "array" },
+        "pros": { "type": "array" },
+        "cons": { "type": "array" },
+        "faqs": { "type": "array" },
+        "brochureFileName": { "type": "string", "maxLength": 160 },
+        "costSheetFileName": { "type": "string", "maxLength": 160 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "title", "developer", "propertyType", "possessionStatus", "publishStatus",
+        "address", "locality", "city", "lat", "lng", "currency", "minPrice", "maxPrice",
+        "priceDisplay", "minAreaSqFt", "maxAreaSqFt", "totalUnits", "totalTowers",
+        "coverImage", "bhkOptions", "towers", "flatConfigs", "costSheet",
+        "locationHighlights", "amenities", "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "PropertyMedia": {
+      "title": "PropertyMedia",
+      "description": "Segregated elevation, master layout, or flat floor plan image asset for a property.",
+      "type": "object",
+      "properties": {
+        "propertyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publishStatus": { "type": "string", "enum": ["published", "draft", "sold_out"] },
+        "category": { "type": "string", "enum": ["elevation", "layout", "floor_plan"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "flatConfigLabel": { "type": "string", "maxLength": 80 },
+        "floorLevel": { "type": "string", "maxLength": 40 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 350000 },
+        "sortOrder": { "type": "number" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["propertyId", "publishStatus", "category", "title", "imageUrl", "sortOrder", "createdBy", "createdAt"]
+    },
+    "PropertyUnit": {
+      "title": "PropertyUnit",
+      "description": "Individual unit inventory record (Flat, Villa, Plot) with availability, seller type, and accepted payment plans inside a property's units subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "propertyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publishStatus": { "type": "string", "enum": ["published", "draft", "sold_out"] },
+        "unitNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "blockName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "floorNumber": { "type": "number" },
+        "status": { "type": "string", "enum": ["available", "reserved", "sold"] },
+        "unitCategory": { "type": "string", "enum": ["Apartment", "Villa", "Penthouse", "Plot", "Mixed-Use"] },
+        "sellerType": { "type": "string", "enum": ["Builder Unit", "Investor Unit", "Landlord Unit", "Resale"] },
+        "ownerName": { "type": "string", "maxLength": 80 },
+        "paymentPlans": { "type": "array" },
+        "pricingMatrix": { "type": "object" },
+        "configId": { "type": "string", "maxLength": 128 },
+        "configLabel": { "type": "string", "maxLength": 80 },
+        "bhk": { "type": "string", "maxLength": 40 },
+        "areaSqFt": { "type": "number" },
+        "plotSizeSqYards": { "type": "number" },
+        "facing": { "type": "string", "maxLength": 40 },
+        "price": { "type": "number" },
+        "priceFormatted": { "type": "string", "maxLength": 50 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "propertyId", "publishStatus", "unitNumber", "blockName", "floorNumber", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PropertyInquiry": {
+      "title": "PropertyInquiry",
+      "description": "Site visit or cost-sheet inquiry submitted by an authenticated end user.",
+      "type": "object",
+      "properties": {
+        "propertyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "propertyTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "userEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "preferredConfig": { "type": "string", "maxLength": 80 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["new", "contacted", "scheduled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["propertyId", "propertyTitle", "userId", "userName", "userEmail", "phone", "status", "createdAt", "updatedAt"]
+    },
+    "VisitorSession": {
+      "title": "VisitorSession",
+      "description": "Tracked site visitor session with navigation trail, project dwell time breakdown, and traffic metadata.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visitorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionToken": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "viewerRole": { "type": "string", "enum": ["guest", "user", "admin"] },
+        "isReturningVisitor": { "type": "boolean" },
+        "landingPath": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "currentPath": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "referrer": { "type": "string", "maxLength": 160 },
+        "utmSource": { "type": "string", "maxLength": 120 },
+        "deviceType": { "type": "string", "enum": ["desktop", "mobile", "tablet"] },
+        "browser": { "type": "string", "maxLength": 40 },
+        "screenSummary": { "type": "string", "maxLength": 30 },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "startedAtMs": { "type": "number" },
+        "lastActiveAtMs": { "type": "number" },
+        "totalActiveSeconds": { "type": "number" },
+        "pageViewCount": { "type": "number" },
+        "projectViewCount": { "type": "number" },
+        "searchCount": { "type": "number" },
+        "inquirySubmittedCount": { "type": "number" },
+        "projectViews": { "type": "array" },
+        "navigationTrail": { "type": "array" },
+        "searchQueries": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionId", "visitorId", "sessionToken", "viewerRole", "isReturningVisitor",
+        "landingPath", "currentPath", "deviceType", "dateKey", "startedAtMs", "lastActiveAtMs",
+        "totalActiveSeconds", "pageViewCount", "projectViewCount", "searchCount", "inquirySubmittedCount",
+        "projectViews", "navigationTrail", "searchQueries", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles with PII isolation."
+    },
+    "/users/{userId}/saved/{propertyId}": {
+      "schema": { "$ref": "#/entities/SavedProperty" },
+      "description": "User's shortlisted properties."
+    },
+    "/users/{userId}/recentSearches/{searchId}": {
+      "schema": { "$ref": "#/entities/RecentSearch" },
+      "description": "User's saved recent property search and filter configurations."
+    },
+    "/users/{userId}/priceAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/PriceAlert" },
+      "description": "User's configured price alerts and tracked matching property IDs."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role allowlist records."
+    },
+    "/properties/{propertyId}": {
+      "schema": { "$ref": "#/entities/Property" },
+      "description": "Posted real-estate developments with segregated brochure and cost sheet details."
+    },
+    "/properties/{propertyId}/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/PropertyMedia" },
+      "description": "Segregated elevation images, master layouts, and individual flat floor plans."
+    },
+    "/properties/{propertyId}/units/{unitId}": {
+      "schema": { "$ref": "#/entities/PropertyUnit" },
+      "description": "Individual unit availability overrides (available vs sold) synchronized with parent properties."
+    },
+    "/inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/PropertyInquiry" },
+      "description": "User site-visit and pricing inquiries tied to properties."
+    },
+    "/visitorSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/VisitorSession" },
+      "description": "Visitor traffic, active project dwell time, and navigation journey sessions (admin read-only)."
+    }
+  }
+}

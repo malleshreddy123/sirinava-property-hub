@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Estates",
+  "description": "Architectural real-estate discovery and portfolio management platform with AI brochure and cost-sheet parsing, advanced search filters, and interactive Google Maps view.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

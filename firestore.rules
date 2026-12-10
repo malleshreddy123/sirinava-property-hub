@@ -1,0 +1,597 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'mallesh.reddy123@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Helpers (Blueprints)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 600))
+        && data.role in ['user', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedProperty(data, propertyId) {
+      return data.keys().hasAll(['propertyId', 'title', 'savedAt'])
+        && data.keys().hasOnly(['propertyId', 'title', 'savedAt'])
+        && isValidId(data.propertyId)
+        && data.propertyId == propertyId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.savedAt is timestamp;
+    }
+
+    function isValidPaymentPlansList(plans) {
+      return plans is list
+        && plans.size() <= 10
+        && plans.hasOnly([
+          'OTP', '50:50', '20:80',
+          '10:80:10', 'No Pre-EMI', '1% Monthly', 'Flexible', 'Group Buy'
+        ]);
+    }
+
+    function isValidRecentSearchFilters(filters) {
+      return filters is map
+        && filters.keys().hasAll([
+          'query', 'city', 'propertyType', 'possessionStatus',
+          'bhk', 'minPrice', 'maxPrice', 'minArea', 'maxArea', 'sortBy'
+        ])
+        && filters.keys().hasOnly([
+          'query', 'city', 'propertyType', 'possessionStatus',
+          'bhk', 'minPrice', 'maxPrice', 'minArea', 'maxArea', 'sortBy', 'paymentPlan', 'paymentPlans'
+        ])
+        && filters.query is string && filters.query.size() <= 140
+        && filters.city is string && filters.city.size() <= 80
+        && filters.propertyType is string && filters.propertyType.size() <= 40
+        && filters.possessionStatus is string && filters.possessionStatus.size() <= 40
+        && filters.bhk is list && filters.bhk.size() <= 10
+        && (filters.bhk.size() == 0 || filters.bhk[0] is string)
+        && (filters.minPrice == null || (filters.minPrice is number && filters.minPrice >= 0))
+        && (filters.maxPrice == null || (filters.maxPrice is number && filters.maxPrice >= 0))
+        && (filters.minArea == null || (filters.minArea is number && filters.minArea >= 0))
+        && (filters.maxArea == null || (filters.maxArea is number && filters.maxArea >= 0))
+        && filters.sortBy in ['recommended', 'newest', 'price_asc', 'price_desc', 'area_desc']
+        && (!('paymentPlan' in filters) || (filters.paymentPlan is string && filters.paymentPlan.size() <= 40))
+        && (!('paymentPlans' in filters) || isValidPaymentPlansList(filters.paymentPlans));
+    }
+
+    function isValidRecentSearch(data, searchId) {
+      return data.keys().hasAll(['id', 'signature', 'label', 'resultCount', 'filters', 'searchedAt'])
+        && data.keys().hasOnly(['id', 'signature', 'label', 'resultCount', 'filters', 'searchedAt'])
+        && isValidId(data.id)
+        && data.id == searchId
+        && data.signature is string && data.signature.size() >= 1 && data.signature.size() <= 240
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 180
+        && data.resultCount is number && data.resultCount >= 0
+        && isValidRecentSearchFilters(data.filters)
+        && data.searchedAt is timestamp;
+    }
+
+    function isValidPriceAlert(data, alertId) {
+      return data.keys().hasAll([
+          'id', 'name', 'active', 'targetMaxPrice', 'targetMaxRatePerSqFt',
+          'filters', 'knownMatchingIds', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'active', 'targetMaxPrice', 'targetMaxRatePerSqFt',
+          'filters', 'knownMatchingIds', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == alertId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.active is bool
+        && (data.targetMaxPrice == null || (data.targetMaxPrice is number && data.targetMaxPrice >= 0))
+        && (data.targetMaxRatePerSqFt == null || (data.targetMaxRatePerSqFt is number && data.targetMaxRatePerSqFt >= 0))
+        && isValidRecentSearchFilters(data.filters)
+        && data.knownMatchingIds is list && data.knownMatchingIds.size() <= 100
+        && (data.knownMatchingIds.size() == 0 || data.knownMatchingIds[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == adminId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProperty(data, propertyId) {
+      return data.keys().hasAll([
+          'id', 'title', 'developer', 'propertyType', 'possessionStatus', 'publishStatus',
+          'address', 'locality', 'city', 'lat', 'lng', 'currency', 'minPrice', 'maxPrice',
+          'priceDisplay', 'minAreaSqFt', 'maxAreaSqFt', 'totalUnits', 'totalTowers',
+          'coverImage', 'bhkOptions', 'towers', 'flatConfigs', 'costSheet',
+          'locationHighlights', 'amenities', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'developer', 'propertyType', 'possessionStatus', 'publishStatus',
+          'reraId', 'description', 'address', 'locality', 'city', 'lat', 'lng',
+          'currency', 'minPrice', 'maxPrice', 'priceDisplay', 'minAreaSqFt', 'maxAreaSqFt',
+          'totalUnits', 'totalTowers', 'landExtent', 'roadWidthsFt', 'hasClubhouse', 'isGroupBuyEnabled', 'groupBuyMaxSavings', 'googleMapsUrl',
+          'virtualTourUrl', 'walkthroughVideoUrl',
+          'coverImage', 'bhkOptions', 'towers', 'flatConfigs',
+          'costSheet', 'locationHighlights', 'amenities', 'categorizedAmenities', 'specifications', 'paymentPlans',
+          'approvedBanks', 'builderAbout', 'builderExperienceYears', 'builderLocations',
+          'pros', 'cons', 'faqs',
+          'brochureFileName', 'costSheetFileName',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == propertyId
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.developer is string && data.developer.size() >= 1 && data.developer.size() <= 120
+        && data.propertyType in ['Apartment', 'Villa', 'Penthouse', 'Plot', 'Mixed-Use']
+        && data.possessionStatus in ['Ready to Move', 'Under Construction', 'New Launch']
+        && data.publishStatus in ['published', 'draft', 'sold_out']
+        && (!('reraId' in data) || (data.reraId is string && data.reraId.size() <= 80))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2500))
+        && data.address is string && data.address.size() >= 2 && data.address.size() <= 240
+        && data.locality is string && data.locality.size() >= 1 && data.locality.size() <= 100
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10
+        && data.minPrice is number && data.minPrice >= 0
+        && data.maxPrice is number && data.maxPrice >= data.minPrice
+        && data.priceDisplay is string && data.priceDisplay.size() >= 1 && data.priceDisplay.size() <= 80
+        && data.minAreaSqFt is number && data.minAreaSqFt >= 0
+        && data.maxAreaSqFt is number && data.maxAreaSqFt >= data.minAreaSqFt
+        && data.totalUnits is number && data.totalUnits >= 0
+        && data.totalTowers is number && data.totalTowers >= 0
+        && (!('landExtent' in data) || (data.landExtent is string && data.landExtent.size() <= 80))
+        && (!('roadWidthsFt' in data) || (data.roadWidthsFt is list && data.roadWidthsFt.size() <= 10 && (data.roadWidthsFt.size() == 0 || data.roadWidthsFt[0] is number)))
+        && (!('hasClubhouse' in data) || data.hasClubhouse is bool)
+        && (!('isGroupBuyEnabled' in data) || data.isGroupBuyEnabled is bool)
+        && (!('groupBuyMaxSavings' in data) || (data.groupBuyMaxSavings is string && data.groupBuyMaxSavings.size() <= 40))
+        && (!('googleMapsUrl' in data) || (data.googleMapsUrl is string && data.googleMapsUrl.size() <= 500))
+        && (!('virtualTourUrl' in data) || (data.virtualTourUrl is string && data.virtualTourUrl.size() <= 800))
+        && (!('walkthroughVideoUrl' in data) || (data.walkthroughVideoUrl is string && data.walkthroughVideoUrl.size() <= 800))
+        && data.coverImage is string && data.coverImage.size() <= 250000
+        && data.bhkOptions is list && data.bhkOptions.size() <= 10
+        && (data.bhkOptions.size() == 0 || data.bhkOptions[0] is string)
+        && data.towers is list && data.towers.size() <= 20
+        && (data.towers.size() == 0 || data.towers[0] is map)
+        && data.flatConfigs is list && data.flatConfigs.size() <= 25
+        && (data.flatConfigs.size() == 0 || data.flatConfigs[0] is map)
+        && data.costSheet is map
+        && data.locationHighlights is list && data.locationHighlights.size() <= 20
+        && (data.locationHighlights.size() == 0 || data.locationHighlights[0] is map)
+        && data.amenities is list && data.amenities.size() <= 80
+        && (data.amenities.size() == 0 || data.amenities[0] is string)
+        && (!('categorizedAmenities' in data) || data.categorizedAmenities is map)
+        && (!('specifications' in data) || (data.specifications is list && data.specifications.size() <= 25 && (data.specifications.size() == 0 || data.specifications[0] is map)))
+        && (!('paymentPlans' in data) || isValidPaymentPlansList(data.paymentPlans))
+        && (!('approvedBanks' in data) || (data.approvedBanks is list && data.approvedBanks.size() <= 16 && (data.approvedBanks.size() == 0 || data.approvedBanks[0] is string)))
+        && (!('builderAbout' in data) || (data.builderAbout is string && data.builderAbout.size() <= 2000))
+        && (!('builderExperienceYears' in data) || (data.builderExperienceYears is number && data.builderExperienceYears >= 0 && data.builderExperienceYears <= 150))
+        && (!('builderLocations' in data) || (data.builderLocations is list && data.builderLocations.size() <= 20 && (data.builderLocations.size() == 0 || data.builderLocations[0] is string)))
+        && (!('pros' in data) || (data.pros is list && data.pros.size() <= 12 && (data.pros.size() == 0 || data.pros[0] is string)))
+        && (!('cons' in data) || (data.cons is list && data.cons.size() <= 12 && (data.cons.size() == 0 || data.cons[0] is string)))
+        && (!('faqs' in data) || (data.faqs is list && data.faqs.size() <= 30 && (data.faqs.size() == 0 || data.faqs[0] is map)))
+        && (!('brochureFileName' in data) || (data.brochureFileName is string && data.brochureFileName.size() <= 160))
+        && (!('costSheetFileName' in data) || (data.costSheetFileName is string && data.costSheetFileName.size() <= 160))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPropertyMedia(data, propertyId) {
+      return data.keys().hasAll([
+          'propertyId', 'publishStatus', 'category', 'title', 'imageUrl', 'sortOrder', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'propertyId', 'publishStatus', 'category', 'title', 'flatConfigLabel', 'floorLevel',
+          'imageUrl', 'sortOrder', 'createdBy', 'createdAt'
+        ])
+        && isValidId(data.propertyId)
+        && data.propertyId == propertyId
+        && data.publishStatus in ['published', 'draft', 'sold_out']
+        && data.category in ['elevation', 'layout', 'floor_plan']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && (!('flatConfigLabel' in data) || (data.flatConfigLabel is string && data.flatConfigLabel.size() <= 80))
+        && (!('floorLevel' in data) || (data.floorLevel is string && data.floorLevel.size() <= 40))
+        && data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 350000
+        && data.sortOrder is number && data.sortOrder >= 0
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPropertyUnit(data, propertyId, unitId) {
+      return data.keys().hasAll([
+          'id', 'propertyId', 'publishStatus', 'unitNumber', 'blockName', 'floorNumber',
+          'status', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'propertyId', 'publishStatus', 'unitNumber', 'blockName', 'floorNumber',
+          'status', 'unitCategory', 'sellerType', 'ownerName', 'paymentPlans', 'pricingMatrix', 'configId', 'configLabel',
+          'bhk', 'areaSqFt', 'plotSizeSqYards', 'facing', 'price', 'priceFormatted',
+          'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == unitId
+        && isValidId(data.propertyId)
+        && data.propertyId == propertyId
+        && data.publishStatus in ['published', 'draft', 'sold_out']
+        && data.unitNumber is string && data.unitNumber.size() >= 1 && data.unitNumber.size() <= 40
+        && data.blockName is string && data.blockName.size() >= 1 && data.blockName.size() <= 80
+        && data.floorNumber is number && data.floorNumber >= 0 && data.floorNumber <= 200
+        && data.status in ['available', 'reserved', 'sold']
+        && (!('unitCategory' in data) || data.unitCategory in ['Apartment', 'Villa', 'Penthouse', 'Plot', 'Mixed-Use'])
+        && (!('sellerType' in data) || data.sellerType in ['Builder Unit', 'Investor Unit', 'Landlord Unit', 'Resale'])
+        && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 80))
+        && (!('paymentPlans' in data) || isValidPaymentPlansList(data.paymentPlans))
+        && (!('pricingMatrix' in data) || data.pricingMatrix is map)
+        && (!('configId' in data) || (data.configId is string && data.configId.size() <= 128))
+        && (!('configLabel' in data) || (data.configLabel is string && data.configLabel.size() <= 80))
+        && (!('bhk' in data) || (data.bhk is string && data.bhk.size() <= 40))
+        && (!('areaSqFt' in data) || (data.areaSqFt is number && data.areaSqFt >= 0 && data.areaSqFt <= 1000000))
+        && (!('plotSizeSqYards' in data) || (data.plotSizeSqYards is number && data.plotSizeSqYards >= 0 && data.plotSizeSqYards <= 100000))
+        && (!('facing' in data) || (data.facing is string && data.facing.size() <= 40))
+        && (!('price' in data) || (data.price is number && data.price >= 0))
+        && (!('priceFormatted' in data) || (data.priceFormatted is string && data.priceFormatted.size() <= 50))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll([
+          'propertyId', 'propertyTitle', 'userId', 'userName', 'userEmail', 'phone', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'propertyId', 'propertyTitle', 'userId', 'userName', 'userEmail', 'phone', 'preferredConfig', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.propertyId)
+        && data.propertyTitle is string && data.propertyTitle.size() >= 1 && data.propertyTitle.size() <= 140
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
+        && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160
+        && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30
+        && (!('preferredConfig' in data) || (data.preferredConfig is string && data.preferredConfig.size() <= 80))
+        && (!('message' in data) || (data.message is string && data.message.size() <= 1000))
+        && data.status in ['new', 'contacted', 'scheduled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVisitorSession(data, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'visitorId', 'sessionToken', 'viewerRole', 'isReturningVisitor',
+          'landingPath', 'currentPath', 'deviceType', 'dateKey', 'startedAtMs', 'lastActiveAtMs',
+          'totalActiveSeconds', 'pageViewCount', 'projectViewCount', 'searchCount', 'inquirySubmittedCount',
+          'projectViews', 'navigationTrail', 'searchQueries', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'visitorId', 'sessionToken', 'userId', 'userName', 'userEmail',
+          'viewerRole', 'isReturningVisitor', 'landingPath', 'currentPath', 'referrer', 'utmSource',
+          'deviceType', 'browser', 'screenSummary', 'dateKey', 'startedAtMs', 'lastActiveAtMs',
+          'totalActiveSeconds', 'pageViewCount', 'projectViewCount', 'searchCount', 'inquirySubmittedCount',
+          'projectViews', 'navigationTrail', 'searchQueries', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.sessionId)
+        && data.sessionId == sessionId
+        && isValidId(data.visitorId)
+        && isValidId(data.sessionToken)
+        && data.sessionToken.size() >= 8
+        && (!('userId' in data) || data.userId == null || (isValidId(data.userId) && isSignedIn() && data.userId == request.auth.uid))
+        && (!('userName' in data) || data.userName == null || (data.userName is string && data.userName.size() <= 100))
+        && (!('userEmail' in data) || data.userEmail == null || (data.userEmail is string && data.userEmail.size() <= 160))
+        && data.viewerRole in ['guest', 'user', 'admin']
+        && (data.viewerRole == 'guest' || (isSignedIn() && (data.viewerRole == 'user' || isAdmin())))
+        && data.isReturningVisitor is bool
+        && data.landingPath is string && data.landingPath.size() >= 1 && data.landingPath.size() <= 200
+        && data.currentPath is string && data.currentPath.size() >= 1 && data.currentPath.size() <= 200
+        && (!('referrer' in data) || (data.referrer is string && data.referrer.size() <= 160))
+        && (!('utmSource' in data) || (data.utmSource is string && data.utmSource.size() <= 120))
+        && data.deviceType in ['desktop', 'mobile', 'tablet']
+        && (!('browser' in data) || (data.browser is string && data.browser.size() <= 40))
+        && (!('screenSummary' in data) || (data.screenSummary is string && data.screenSummary.size() <= 30))
+        && data.dateKey is string && data.dateKey.size() == 10
+        && data.startedAtMs is number && data.startedAtMs >= 0
+        && data.lastActiveAtMs is number && data.lastActiveAtMs >= data.startedAtMs
+        && data.totalActiveSeconds is number && data.totalActiveSeconds >= 0 && data.totalActiveSeconds <= 86400
+        && data.pageViewCount is number && data.pageViewCount >= 0 && data.pageViewCount <= 1000
+        && data.projectViewCount is number && data.projectViewCount >= 0 && data.projectViewCount <= 1000
+        && data.searchCount is number && data.searchCount >= 0 && data.searchCount <= 500
+        && data.inquirySubmittedCount is number && data.inquirySubmittedCount >= 0 && data.inquirySubmittedCount <= 100
+        && data.projectViews is list && data.projectViews.size() <= 25
+        && (data.projectViews.size() == 0 || data.projectViews[0] is map)
+        && data.navigationTrail is list && data.navigationTrail.size() <= 60
+        && (data.navigationTrail.size() == 0 || data.navigationTrail[0] is map)
+        && data.searchQueries is list && data.searchQueries.size() <= 15
+        && (data.searchQueries.size() == 0 || data.searchQueries[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Users Collection (PII isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isVerifiedEmail()
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'user' || isAdmin());
+      allow update: if isValidId(userId)
+        && isVerifiedEmail()
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /saved/{propertyId} {
+        allow get: if isValidId(userId) && isValidId(propertyId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(propertyId)
+          && isVerifiedEmail()
+          && isOwner(userId)
+          && isValidSavedProperty(incoming(), propertyId)
+          && incoming().savedAt == request.time
+          && exists(/databases/$(database)/documents/properties/$(propertyId));
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(propertyId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /recentSearches/{searchId} {
+        allow get: if isValidId(userId) && isValidId(searchId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(searchId)
+          && isVerifiedEmail()
+          && isOwner(userId)
+          && isValidRecentSearch(incoming(), searchId)
+          && incoming().searchedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) && isValidId(searchId)
+          && isVerifiedEmail()
+          && isOwner(userId)
+          && isValidRecentSearch(incoming(), searchId)
+          && incoming().id == existing().id
+          && incoming().signature == existing().signature
+          && incoming().searchedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'resultCount', 'filters', 'searchedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isValidId(userId) && isValidId(searchId) && isOwner(userId);
+      }
+
+      match /priceAlerts/{alertId} {
+        allow get: if isValidId(userId) && isValidId(alertId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(alertId)
+          && isVerifiedEmail()
+          && isOwner(userId)
+          && isValidPriceAlert(incoming(), alertId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) && isValidId(alertId)
+          && isVerifiedEmail()
+          && isOwner(userId)
+          && isValidPriceAlert(incoming(), alertId)
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'active', 'targetMaxPrice', 'targetMaxRatePerSqFt',
+            'filters', 'knownMatchingIds', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isValidId(userId) && isValidId(alertId) && isOwner(userId);
+      }
+    }
+
+    // Admins Allowlist
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdminRecord(incoming(), adminId)
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isAdmin() && adminId != request.auth.uid;
+    }
+
+    // Properties Collection
+    match /properties/{propertyId} {
+      allow get: if isValidId(propertyId) && (existing().publishStatus == 'published' || isAdmin());
+      allow list: if resource.data.publishStatus == 'published' || isAdmin();
+      allow create: if isValidId(propertyId)
+        && isAdmin()
+        && isValidProperty(incoming(), propertyId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(propertyId)
+        && isAdmin()
+        && isValidProperty(incoming(), propertyId)
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'developer', 'propertyType', 'possessionStatus', 'publishStatus',
+          'reraId', 'description', 'address', 'locality', 'city', 'lat', 'lng',
+          'currency', 'minPrice', 'maxPrice', 'priceDisplay', 'minAreaSqFt', 'maxAreaSqFt',
+          'totalUnits', 'totalTowers', 'landExtent', 'roadWidthsFt', 'hasClubhouse', 'isGroupBuyEnabled', 'groupBuyMaxSavings', 'googleMapsUrl',
+          'virtualTourUrl', 'walkthroughVideoUrl',
+          'coverImage', 'bhkOptions', 'towers', 'flatConfigs',
+          'costSheet', 'locationHighlights', 'amenities', 'categorizedAmenities', 'specifications', 'paymentPlans',
+          'approvedBanks', 'builderAbout', 'builderExperienceYears', 'builderLocations',
+          'pros', 'cons', 'faqs',
+          'brochureFileName', 'costSheetFileName',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(propertyId) && isAdmin();
+
+      // Segregated Media Subcollection (Elevations, Layouts, Floor Plans)
+      match /media/{mediaId} {
+        allow get: if isValidId(propertyId) && isValidId(mediaId) && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/properties/$(propertyId)).data.publishStatus == 'published'
+        );
+        allow list: if isValidId(propertyId) && (resource.data.publishStatus == 'published' || isAdmin());
+        allow create: if isValidId(propertyId) && isValidId(mediaId)
+          && isAdmin()
+          && isValidPropertyMedia(incoming(), propertyId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/properties/$(propertyId));
+        allow update: if isValidId(propertyId) && isValidId(mediaId)
+          && isAdmin()
+          && isValidPropertyMedia(incoming(), propertyId)
+          && incoming().propertyId == existing().propertyId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'publishStatus', 'category', 'title', 'flatConfigLabel', 'floorLevel', 'imageUrl', 'sortOrder'
+          ]);
+        allow delete: if isValidId(propertyId) && isValidId(mediaId) && isAdmin();
+      }
+
+      // Individual Unit Availability Subcollection (Available vs Sold overrides)
+      match /units/{unitId} {
+        allow get: if isValidId(propertyId) && isValidId(unitId) && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/properties/$(propertyId)).data.publishStatus == 'published'
+        );
+        allow list: if isValidId(propertyId) && (resource.data.publishStatus == 'published' || isAdmin());
+        allow create: if isValidId(propertyId) && isValidId(unitId)
+          && isAdmin()
+          && isValidPropertyUnit(incoming(), propertyId, unitId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/properties/$(propertyId));
+        allow update: if isValidId(propertyId) && isValidId(unitId)
+          && isAdmin()
+          && isValidPropertyUnit(incoming(), propertyId, unitId)
+          && incoming().id == existing().id
+          && incoming().propertyId == existing().propertyId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'publishStatus', 'unitNumber', 'blockName', 'floorNumber', 'status',
+            'unitCategory', 'sellerType', 'ownerName', 'paymentPlans', 'pricingMatrix', 'configId', 'configLabel',
+            'bhk', 'areaSqFt', 'plotSizeSqYards', 'facing', 'price', 'priceFormatted',
+            'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(propertyId) && isValidId(unitId) && isAdmin();
+      }
+    }
+
+    // Inquiries Collection
+    match /inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(inquiryId)
+        && isVerifiedEmail()
+        && isValidInquiry(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/properties/$(incoming().propertyId));
+      allow update: if isValidId(inquiryId)
+        && isAdmin()
+        && isValidInquiry(incoming())
+        && incoming().propertyId == existing().propertyId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(inquiryId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Visitor Sessions Collection (PII & Analytics strictly readable by Admins only)
+    match /visitorSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(sessionId)
+        && isValidVisitorSession(incoming(), sessionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sessionId)
+        && isValidVisitorSession(incoming(), sessionId)
+        && incoming().sessionId == existing().sessionId
+        && incoming().visitorId == existing().visitorId
+        && incoming().sessionToken == existing().sessionToken
+        && incoming().startedAtMs == existing().startedAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          existing().userId == null
+          || (isSignedIn() && incoming().userId == existing().userId)
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'userId', 'userName', 'userEmail', 'viewerRole', 'currentPath',
+          'lastActiveAtMs', 'totalActiveSeconds', 'pageViewCount', 'projectViewCount',
+          'searchCount', 'inquirySubmittedCount', 'projectViews', 'navigationTrail',
+          'searchQueries', 'updatedAt'
+        ]);
+      allow delete: if isValidId(sessionId) && isAdmin();
+    }
+  }
+}
