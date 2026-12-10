@@ -2854,7 +2854,7 @@ const SirinavaWorkspace: React.FC = () => {
             properties={properties}
             activeCity={filters.city}
             hasBottomTray={isExplorerActive && compareProperties.length > 0}
-            defaultOpen={true}
+            defaultOpen={false}
             onApplyFilters={(nextFilters) => {
               setSelectedProperty(null);
               setPropertyInitialFocus(null);

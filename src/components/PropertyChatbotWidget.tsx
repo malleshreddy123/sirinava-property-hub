@@ -97,7 +97,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
   properties,
   activeCity,
   hasBottomTray = false,
-  defaultOpen = true,
+  defaultOpen = false,
   onApplyFilters,
   onSelectProperty,
 }) => {

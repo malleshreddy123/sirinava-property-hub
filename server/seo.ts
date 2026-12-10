@@ -325,8 +325,78 @@ export function createSeoRedirectMiddleware(): express.RequestHandler {
   };
 }
 
+const CRAWLER_USER_AGENT_RE =
+  /googlebot|google-inspectiontool|adsbot-google|apis-google|mediapartners-google|bingbot|msnbot|slurp|duckduckbot|baiduspider|yandexbot|sogou|exabot|applebot|facebookexternalhit|facebot|twitterbot|linkedinbot|whatsapp|telegrambot|discordbot|slackbot|skypeuripreview|pinterest|vkshare|w3c_validator|lighthouse|chrome-lighthouse|pagespeed|gtmetrix|gptbot|oai-searchbot|chatgpt-user|claudebot|anthropic-ai|perplexitybot|ccbot|semrushbot|ahrefsbot|mj12bot|dotbot|petalbot|curl\/|wget\/|python-requests|aiohttp|httpx|axios|got\/|undici|node-fetch|headlesschrome/i;
+
+function isCrawlerUserAgent(req: express.Request): boolean {
+  const ua = (req.get('user-agent') || '').trim();
+  if (!ua) return true;
+  return CRAWLER_USER_AGENT_RE.test(ua);
+}
+
 function buildSsrShellHtml(innerHtml: string): string {
   return `<main data-ssr-seo="true" style="max-width:1120px;margin:0 auto;padding:24px 16px;font-family:system-ui,-apple-system,sans-serif;color:#0f172a;line-height:1.55">${innerHtml}</main>`;
+}
+
+function renderBrandedAppBootShell(): string {
+  return [
+    `<div data-sirinava-boot-shell="true" style="min-height:100vh;display:flex;flex-direction:column;background:#F8F9FA;color:#0f172a;font-family:'DM Sans',system-ui,-apple-system,sans-serif">`,
+    `  <header style="height:64px;background:rgba(255,255,255,0.96);border-bottom:1px solid #e2e8f0;display:flex;align-items:center">`,
+    `    <div style="max-width:1440px;width:100%;margin:0 auto;padding:0 24px;display:flex;align-items:center;justify-content:space-between;gap:24px">`,
+    `      <div style="display:flex;align-items:center;gap:10px">`,
+    `        <span style="height:48px;width:112px;overflow:hidden;display:inline-flex;align-items:center;justify-content:center">`,
+    `          <img src="/assets/aistudio/SIRINAVA_Final_Logo_Design_PNG_1e9b8b06.png" alt="Sirinava Estates" style="height:104px;width:auto;max-width:none;display:block" />`,
+    `        </span>`,
+    `        <span style="font-size:11px;font-weight:600;letter-spacing:0.2em;text-transform:uppercase;color:#065f46;border-left:1px solid #e2e8f0;padding-left:10px">Estates</span>`,
+    `      </div>`,
+    `      <div style="display:flex;align-items:center;gap:18px" aria-hidden="true">`,
+    `        <span style="width:48px;height:10px;border-radius:4px;background:#e2e8f0"></span>`,
+    `        <span style="width:62px;height:10px;border-radius:4px;background:#e2e8f0"></span>`,
+    `        <span style="width:54px;height:10px;border-radius:4px;background:#e2e8f0"></span>`,
+    `        <span style="width:44px;height:10px;border-radius:4px;background:#e2e8f0"></span>`,
+    `        <span style="width:48px;height:10px;border-radius:4px;background:#e2e8f0"></span>`,
+    `      </div>`,
+    `      <div style="width:74px;height:32px;border-radius:8px;background:#0f766e" aria-hidden="true"></div>`,
+    `    </div>`,
+    `  </header>`,
+    `  <div style="background:#ffffff;border-bottom:1px solid #e2e8f0;padding:12px 24px" aria-hidden="true">`,
+    `    <div style="max-width:1440px;margin:0 auto;display:flex;flex-wrap:wrap;gap:10px;align-items:center">`,
+    `      <div style="flex:1 1 240px;height:36px;border-radius:8px;background:#f1f5f9;border:1px solid #e2e8f0"></div>`,
+    `      <div style="width:110px;height:36px;border-radius:8px;background:#f1f5f9;border:1px solid #e2e8f0"></div>`,
+    `      <div style="width:110px;height:36px;border-radius:8px;background:#f1f5f9;border:1px solid #e2e8f0"></div>`,
+    `      <div style="width:96px;height:36px;border-radius:8px;background:#f1f5f9;border:1px solid #e2e8f0"></div>`,
+    `    </div>`,
+    `  </div>`,
+    `  <div style="flex:1;max-width:1440px;width:100%;margin:0 auto;padding:24px;box-sizing:border-box" aria-hidden="true">`,
+    `    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:20px">`,
+    `      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">`,
+    `        <div style="height:176px;background:#e2e8f0"></div>`,
+    `        <div style="padding:16px;display:flex;flex-direction:column;gap:10px">`,
+    `          <div style="width:45%;height:12px;border-radius:4px;background:#e2e8f0"></div>`,
+    `          <div style="width:82%;height:18px;border-radius:4px;background:#cbd5e1"></div>`,
+    `          <div style="width:60%;height:12px;border-radius:4px;background:#f1f5f9"></div>`,
+    `        </div>`,
+    `      </div>`,
+    `      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">`,
+    `        <div style="height:176px;background:#e2e8f0"></div>`,
+    `        <div style="padding:16px;display:flex;flex-direction:column;gap:10px">`,
+    `          <div style="width:40%;height:12px;border-radius:4px;background:#e2e8f0"></div>`,
+    `          <div style="width:76%;height:18px;border-radius:4px;background:#cbd5e1"></div>`,
+    `          <div style="width:55%;height:12px;border-radius:4px;background:#f1f5f9"></div>`,
+    `        </div>`,
+    `      </div>`,
+    `      <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">`,
+    `        <div style="height:176px;background:#e2e8f0"></div>`,
+    `        <div style="padding:16px;display:flex;flex-direction:column;gap:10px">`,
+    `          <div style="width:50%;height:12px;border-radius:4px;background:#e2e8f0"></div>`,
+    `          <div style="width:78%;height:18px;border-radius:4px;background:#cbd5e1"></div>`,
+    `          <div style="width:58%;height:12px;border-radius:4px;background:#f1f5f9"></div>`,
+    `        </div>`,
+    `      </div>`,
+    `    </div>`,
+    `  </div>`,
+    `</div>`,
+  ].join('');
 }
 
 function renderSsrProjectSnapshot(params: {
@@ -977,10 +1047,15 @@ export async function injectSeoIntoHtml(
     `<script id="sirinava-seo-jsonld" type="application/ld+json">${safeJsonLdStringify(jsonLd)}</script>`
   );
 
-  if (ssrBodyHtml) {
+  const rootBootstrapHtml =
+    isCrawlerUserAgent(req) && ssrBodyHtml
+      ? ssrBodyHtml
+      : renderBrandedAppBootShell();
+
+  if (rootBootstrapHtml) {
     output = output.replace(
       /<div\s+id="root"\s*><\/div>/i,
-      () => `<div id="root">${ssrBodyHtml}</div>`
+      () => `<div id="root">${rootBootstrapHtml}</div>`
     );
   }
 
