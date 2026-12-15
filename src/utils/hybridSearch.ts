@@ -16,6 +16,11 @@ import {
   getSanitizedPropertyMetrics,
   isPlausibleUnitPrice,
 } from './propertyMetrics';
+import {
+  findBestFuzzyCatalogMatch,
+  scoreFuzzyTokenInText,
+  tokenizeSearchWords,
+} from './fuzzySearch';
 
 const NATURAL_LANGUAGE_CUE_RE =
   /\b(bhk|under|below|above|between|around|upto|budget|cr|crore|lakh|lakhs|sq\.?\s*(?:ft|yd|yds|yards)|sft|facing|east|west|north|south|landlord|land\s*owner|investor|resale|builder|otp|50:50|20:80|10:80:10|pre-?emi|monthly|ready|villa|villas|plot|plots|penthouse|near|metro|orr|kokapet|neopolis|narsingi|tellapur|gachibowli|clubhouse|home\s*theat(?:er|re)|maid|corner|floor|road|bank|sbi|hdfc|icici|with|without|in)\b/i;
@@ -349,10 +354,10 @@ function formatInrCompact(amount: number): string {
  * Translates natural-language buyer queries strictly against the local project catalog
  * without calling any external AI/web search API.
  */
-export function parseProjectDatabaseQuery(
+function parseProjectDatabaseQueryInternal(
   rawQuery: string,
   properties: PropertyRecord[]
-): HybridSearchParsedQuery {
+): { parsed: HybridSearchParsedQuery; residualTokens: string[] } {
   const q = rawQuery.trim();
   const qLower = q.toLowerCase();
   let working = ` ${q} `;
@@ -388,6 +393,27 @@ export function parseProjectDatabaseQuery(
         if (hitCity) {
           matchedCity = hitCity;
           stripPattern(new RegExp(`\\b${escapeRegExp(alias)}\\b`, 'gi'));
+          break;
+        }
+      }
+    }
+  }
+  if (matchedCity === 'all') {
+    const cityCandidates = Array.from(
+      new Set([...catalogCities, ...Object.keys(CITY_ALIASES)])
+    );
+    for (const tok of tokenizeSearchWords(working)) {
+      if (tok.length < 5 || QUERY_STOPWORDS.has(tok) || /\d/.test(tok)) continue;
+      const fuzzyCity = findBestFuzzyCatalogMatch(tok, cityCandidates, 0.72);
+      if (fuzzyCity) {
+        const lowerHit = fuzzyCity.value.toLowerCase();
+        const variants = CITY_ALIASES[lowerHit] || [lowerHit];
+        const hitCity = catalogCities.find(
+          (c) => c.toLowerCase() === lowerHit || variants.includes(c.toLowerCase())
+        );
+        if (hitCity) {
+          matchedCity = hitCity;
+          stripPattern(new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'gi'));
           break;
         }
       }
@@ -431,6 +457,37 @@ export function parseProjectDatabaseQuery(
     }
   }
 
+  // Fuzzy fallback for misspelled localities (e.g. "lokaapet", "kokapat", "kokap")
+  if (localities.length === 0) {
+    const localityCandidates = Array.from(
+      new Set([
+        ...catalogLocalities,
+        'Kokapet',
+        'Neopolis',
+        'Narsingi',
+        'Tellapur',
+        'Gachibowli',
+        'Nanakramguda',
+        'Financial District',
+        'Hitec City',
+      ])
+    );
+    for (const tok of tokenizeSearchWords(working)) {
+      if (tok.length < 4 || QUERY_STOPWORDS.has(tok) || /\d/.test(tok)) continue;
+      const fuzzyLoc = findBestFuzzyCatalogMatch(tok, localityCandidates, 0.58);
+      if (fuzzyLoc) {
+        if (
+          !localities.some(
+            (existing) => existing.toLowerCase() === fuzzyLoc.value.toLowerCase()
+          )
+        ) {
+          localities.push(fuzzyLoc.value);
+        }
+        stripPattern(new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'gi'));
+      }
+    }
+  }
+
   // 3. Detect Developers from catalog
   const developers: string[] = [];
   const catalogDevelopers = Array.from(
@@ -450,6 +507,23 @@ export function parseProjectDatabaseQuery(
       stripPattern(new RegExp(`\\b${escapeRegExp(dev)}\\b`, 'gi'));
       if (firstWordRe) {
         stripPattern(new RegExp(`\\b${escapeRegExp(firstWord)}\\b`, 'gi'));
+      }
+    }
+  }
+
+  if (developers.length === 0 && catalogDevelopers.length > 0) {
+    for (const tok of tokenizeSearchWords(working)) {
+      if (tok.length < 5 || QUERY_STOPWORDS.has(tok) || /\d/.test(tok)) continue;
+      const fuzzyDev = findBestFuzzyCatalogMatch(tok, catalogDevelopers, 0.7);
+      if (fuzzyDev) {
+        if (
+          !developers.some(
+            (existing) => existing.toLowerCase() === fuzzyDev.value.toLowerCase()
+          )
+        ) {
+          developers.push(fuzzyDev.value);
+        }
+        stripPattern(new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'gi'));
       }
     }
   }
@@ -836,7 +910,7 @@ export function parseProjectDatabaseQuery(
 
   const onlyAvailable = !/\b(?:sold|archived|all\s+units)\b/i.test(qLower);
 
-  return {
+  const parsed: HybridSearchParsedQuery = {
     interpretation,
     summaryTokens: summaryTokens.slice(0, 6),
     filters: {
@@ -869,6 +943,15 @@ export function parseProjectDatabaseQuery(
     semanticKeywords,
     rankedProperties: [],
   };
+
+  return { parsed, residualTokens };
+}
+
+export function parseProjectDatabaseQuery(
+  rawQuery: string,
+  properties: PropertyRecord[]
+): HybridSearchParsedQuery {
+  return parseProjectDatabaseQueryInternal(rawQuery, properties).parsed;
 }
 
 function configMatchesQuery(
@@ -970,7 +1053,9 @@ function evaluateProjectAgainstHybridQuery(
 
   // 4. Residual in-database text tokens (e.g. project name, RERA ID, metro, pool, gym)
   if (residualTokens.length > 0) {
-    const allTokensHit = residualTokens.every((tok) => hay.includes(tok));
+    const allTokensHit = residualTokens.every(
+      (tok) => scoreFuzzyTokenInText(tok, hay) > 0
+    );
     if (!allTokensHit) {
       return { matched: false, score: 0, matchingConfigCount: 0, reasons: [] };
     }
@@ -1103,15 +1188,13 @@ function evaluateProjectAgainstHybridQuery(
 
   if (matchingConfigs.length > 0) {
     score += Math.min(24, matchingConfigs.length * 6);
-    const bhkSummary = Array.from(
-      new Set(matchingConfigs.map((c) => c.bhk).filter(Boolean))
-    ).slice(0, 2);
-    if (bhkSummary.length > 0) {
-      reasons.push(
-        `${matchingConfigs.length} ${bhkSummary.join('/')} ${
-          matchingConfigs.length === 1 ? 'config' : 'configs'
-        }`
-      );
+    if (filters.bhk.length > 0) {
+      const bhkSummary = Array.from(
+        new Set(matchingConfigs.map((c) => c.bhk).filter(Boolean))
+      ).slice(0, 2);
+      if (bhkSummary.length > 0) {
+        reasons.push(bhkSummary.join(' / '));
+      }
     }
   }
 
@@ -1416,11 +1499,24 @@ interface ServerAiPropertySearchResponse {
 const aiSearchClientCache = new Map<string, { expiresAt: number; result: HybridSearchResult }>();
 let activeSearchAbortController: AbortController | null = null;
 
+const SEMANTIC_AI_CUE_RE =
+  /\b(minute|minutes|min|mins|hour|hours|hr|hrs|km|kms|commute|travel|drive|walk|walking|school|schools|college|hospital|hospitals|clinic|office|offices|it\s+hub|it\s+park|tech\s+park|airport|metro\s+station|good|best|top|quiet|peaceful|luxury|premium|family|kids|invest|investment|appreciation|roi|compare|vs|similar|suggest|recommend|explain|why|within\s+\d+\s*(?:m|min|km)|near\s+(?:any|good|top))\b/i;
+
+function needsSemanticAiSearch(rawQuery: string, activeCity?: string): boolean {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return false;
+  if (SEMANTIC_AI_CUE_RE.test(trimmed)) return true;
+  const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+  if (wordCount > 7) return true;
+  if (activeCity && activeCity !== 'all' && wordCount > 5) return true;
+  return false;
+}
+
 /**
- * Stage 1 (Fast Grounded Gemini Database Retrieval):
- * Sends a compact summary of live DB properties to POST /api/ai-property-search
- * (gemini-3.1-flash-lite with ThinkingLevel.MINIMAL + 90s cache), while merging
- * instant local unit-level constraints for Stage 2 live Firestore unit filtering.
+ * Stage 1 (Instant Local Fast-Path + Grounded Gemini Database Retrieval):
+ * Resolves straightforward locality, city, project, developer, and unit-filter queries
+ * instantaneously (<2ms) locally, and uses POST /api/ai-property-search
+ * (gemini-3.5-flash-lite with ThinkingLevel.MINIMAL + 90s cache) for semantic/commute queries.
  */
 export async function runHybridPropertyAndUnitSearch(params: {
   query: string;
@@ -1450,7 +1546,105 @@ export async function runHybridPropertyAndUnitSearch(params: {
   }
 
   // Extract instant deterministic unit-level constraints (<1ms) so Stage 2 unit filtering stays granular
-  const localParsed = parseProjectDatabaseQuery(trimmedQuery, properties);
+  const { parsed: localParsed, residualTokens } = parseProjectDatabaseQueryInternal(
+    trimmedQuery,
+    properties
+  );
+
+  // Instant deterministic fast-path for direct locality/city/title/developer/filter queries (e.g. "kokapet")
+  if (!needsSemanticAiSearch(trimmedQuery, activeCity)) {
+    const cityScopedLocalParsed: HybridSearchParsedQuery =
+      localParsed.filters.city === 'all' && activeCity && activeCity !== 'all'
+        ? {
+            ...localParsed,
+            filters: { ...localParsed.filters, city: activeCity },
+          }
+        : localParsed;
+
+    const scoredMatches = properties
+      .map((prop) => {
+        const evalRes = evaluateProjectAgainstHybridQuery(
+          prop,
+          cityScopedLocalParsed,
+          residualTokens
+        );
+        return { prop, evalRes };
+      })
+      .filter((item) => item.evalRes.matched);
+
+    if (scoredMatches.length > 0) {
+      const sortBy = cityScopedLocalParsed.filters.sortBy;
+      scoredMatches.sort((a, b) => {
+        if (sortBy === 'price_asc') {
+          return (
+            (getSanitizedPropertyMetrics(a.prop).minPrice || Number.MAX_SAFE_INTEGER) -
+            (getSanitizedPropertyMetrics(b.prop).minPrice || Number.MAX_SAFE_INTEGER)
+          );
+        }
+        if (sortBy === 'price_desc') {
+          return (
+            (getSanitizedPropertyMetrics(b.prop).maxPrice || 0) -
+            (getSanitizedPropertyMetrics(a.prop).maxPrice || 0)
+          );
+        }
+        if (sortBy === 'area_desc') {
+          return (
+            (getSanitizedPropertyMetrics(b.prop).maxAreaSqFt || 0) -
+            (getSanitizedPropertyMetrics(a.prop).maxAreaSqFt || 0)
+          );
+        }
+        if (b.evalRes.score !== a.evalRes.score) {
+          return b.evalRes.score - a.evalRes.score;
+        }
+        return (a.prop.title || '').localeCompare(b.prop.title || '');
+      });
+
+      const matchedPropertyIds = scoredMatches.map((m) => m.prop.id);
+      const propertyReasonsById: Record<string, string> = {};
+      const matchedUnitCountsByPropertyId: Record<string, number> = {};
+
+      for (const item of scoredMatches) {
+        if (item.evalRes.reasons.length > 0) {
+          propertyReasonsById[item.prop.id] = item.evalRes.reasons.join(' · ');
+        } else if (item.prop.locality) {
+          propertyReasonsById[item.prop.id] = `${item.prop.locality}, ${item.prop.city}`;
+        }
+        if (item.evalRes.matchingConfigCount > 0) {
+          matchedUnitCountsByPropertyId[item.prop.id] = item.evalRes.matchingConfigCount;
+        }
+      }
+
+      cityScopedLocalParsed.rankedProperties = matchedPropertyIds.slice(0, 15).map((id) => ({
+        propertyId: id,
+        reason: propertyReasonsById[id] || '',
+      }));
+
+      const fastResult: HybridSearchResult = {
+        rawQuery: trimmedQuery,
+        parsed: cityScopedLocalParsed,
+        matchedPropertyIds,
+        propertyReasonsById,
+        matchedUnitCountsByPropertyId,
+        loadedUnitsByPropertyId: {},
+        selectedProjectId: null,
+        loadingProjectUnitsId: null,
+        matchedUnits: [],
+        scannedUnitsTotal: 0,
+        executedAtMs: Date.now(),
+      };
+
+      if (aiSearchClientCache.size >= 40) {
+        const oldest = aiSearchClientCache.keys().next().value;
+        if (oldest) aiSearchClientCache.delete(oldest);
+      }
+      aiSearchClientCache.set(cacheKey, {
+        expiresAt: Date.now() + 90_000,
+        result: fastResult,
+      });
+
+      return fastResult;
+    }
+  }
 
   // Build ultra-lean catalog payload (cuts HTTP & token overhead by ~75%)
   const catalog = properties.slice(0, 60).map((prop) => {

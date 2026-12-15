@@ -1229,9 +1229,41 @@ export const AdminUnitManager: React.FC<AdminUnitManagerProps> = ({
 
             {form.sellerType !== 'Builder Unit' && (
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Owner / Party Name (e.g. Santosh, Suresh)
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-medium text-slate-700">
+                    Owner / Party Name (e.g. Dealer, Owner, Suresh)
+                  </label>
+                  {form.sellerType === 'Resale' && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({ ...prev, ownerName: 'Dealer' }))
+                        }
+                        className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors ${
+                          form.ownerName.trim().toLowerCase() === 'dealer'
+                            ? 'bg-teal-700 border-teal-700 text-white'
+                            : 'bg-white border-slate-200 text-slate-600 hover:border-teal-700'
+                        }`}
+                      >
+                        Dealer
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({ ...prev, ownerName: 'Owner' }))
+                        }
+                        className={`px-2 py-0.5 text-[11px] font-medium rounded border transition-colors ${
+                          form.ownerName.trim().toLowerCase() === 'owner'
+                            ? 'bg-teal-700 border-teal-700 text-white'
+                            : 'bg-white border-slate-200 text-slate-600 hover:border-teal-700'
+                        }`}
+                      >
+                        Owner
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <input
                   type="text"
                   maxLength={FIELD_LIMITS.OWNER_NAME_MAX}
@@ -1239,7 +1271,7 @@ export const AdminUnitManager: React.FC<AdminUnitManagerProps> = ({
                   onChange={(e) =>
                     setForm((prev) => ({ ...prev, ownerName: e.target.value }))
                   }
-                  placeholder={`e.g. ${form.sellerType === 'Resale' ? 'Suresh' : 'Santosh'}`}
+                  placeholder={`e.g. ${form.sellerType === 'Resale' ? 'Dealer or Owner' : 'Santosh'}`}
                   className="w-full h-9 px-2.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-teal-700"
                 />
               </div>

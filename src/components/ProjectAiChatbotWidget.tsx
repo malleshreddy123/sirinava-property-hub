@@ -297,14 +297,14 @@ export const ProjectAiChatbotWidget: React.FC<ProjectAiChatbotWidgetProps> = ({
       ? 'bg-[#C9A461] text-[#0C0D10] hover:bg-[#D8B574] border-[#D8B574]'
       : variant === 'microsite' && micrositeTheme === 'travertine_forest'
         ? 'bg-[#0F3D32] text-[#F9F6F0] hover:bg-[#0B2D25] border-[#0F3D32]'
-        : 'bg-[#0F2942] text-white hover:bg-[#163B5E] border-[#0F2942]';
+        : 'bg-teal-700 text-white hover:bg-teal-800 border-teal-700';
 
   const headerBg =
     variant === 'microsite' && micrositeTheme === 'travertine_forest'
       ? 'bg-[#0F2922] text-[#F6F2EA]'
       : isDarkMicrosite
         ? 'bg-[#14161B] text-[#F5F2EB] border-b border-[#272622]'
-        : 'bg-[#0F243C] text-white';
+        : 'bg-teal-900 text-white';
 
   const bottomOffset = hasBottomTray ? 'bottom-20' : 'bottom-6';
 

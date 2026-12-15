@@ -28,6 +28,7 @@ import {
   validateReraNumber,
 } from '../utils/reraValidator';
 import { ReraQrScannerModal } from './ReraQrScannerModal';
+import { fuzzyMatchesQuery } from '../utils/fuzzySearch';
 
 type ExternalReraMatchStatus =
   | 'matched'
@@ -345,7 +346,7 @@ export const ReraValidationSection: React.FC<ReraValidationSectionProps> = ({
   }, [evaluatedRows, externalStates]);
 
   const filteredRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     return evaluatedRows.filter((row) => {
       if (filterBucket === 'valid') {
         if (!(row.validation.status === 'valid' && !row.isDuplicate)) return false;
@@ -356,12 +357,9 @@ export const ReraValidationSection: React.FC<ReraValidationSectionProps> = ({
       }
 
       if (!q) return true;
-      return (
-        row.prop.title.toLowerCase().includes(q) ||
-        row.prop.developer.toLowerCase().includes(q) ||
-        row.prop.city.toLowerCase().includes(q) ||
-        row.currentValue.toLowerCase().includes(q) ||
-        row.validation.authorityShort.toLowerCase().includes(q)
+      return fuzzyMatchesQuery(
+        q,
+        `${row.prop.title} ${row.prop.developer} ${row.prop.locality || ''} ${row.prop.city} ${row.currentValue} ${row.validation.authorityShort}`
       );
     });
   }, [evaluatedRows, filterBucket, searchQuery]);
@@ -847,6 +845,10 @@ export const ReraValidationSection: React.FC<ReraValidationSectionProps> = ({
             <input
               type="text"
               value={searchQuery}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search project, city, or RERA ID..."
               className="w-full h-8 pl-8 pr-3 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"

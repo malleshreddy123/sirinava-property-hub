@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, HelpCircle, Search } from 'lucide-react';
 import { PropertyRecord, PropertyUnitItem } from '../types/property';
 import { resolvePropertyFaqs } from '../utils/propertyFaqs';
+import { handleScrollChaining, SUB_SCROLLER_CLASS } from '../utils/scrollChaining';
 
 interface PropertyFaqSectionProps {
   property: PropertyRecord;
@@ -42,6 +43,21 @@ export const PropertyFaqSection: React.FC<PropertyFaqSectionProps> = ({
     }));
   };
 
+  const allExpanded =
+    filteredFaqs.length > 0 && filteredFaqs.every((f) => openIds[f.id]);
+
+  const toggleAll = () => {
+    if (allExpanded) {
+      setOpenIds({});
+    } else {
+      const next: Record<string, boolean> = {};
+      filteredFaqs.forEach((f) => {
+        next[f.id] = true;
+      });
+      setOpenIds(next);
+    }
+  };
+
   return (
     <section
       aria-label="Frequently Asked Questions"
@@ -58,22 +74,34 @@ export const PropertyFaqSection: React.FC<PropertyFaqSectionProps> = ({
           </p>
         </div>
 
-        {answeredFaqs.length > 8 && (
-          <div className="relative w-full sm:w-64">
-            <Search
-              className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search FAQs..."
-              aria-label="Search frequently asked questions"
-              className="w-full h-8 pl-8 pr-3 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-            />
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          {filteredFaqs.length > 3 && (
+            <button
+              type="button"
+              onClick={toggleAll}
+              className="text-xs font-semibold text-teal-700 hover:text-teal-900 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {allExpanded ? 'Collapse all' : 'Expand all'}
+            </button>
+          )}
+
+          {answeredFaqs.length > 6 && (
+            <div className="relative w-full sm:w-64">
+              <Search
+                className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search FAQs..."
+                aria-label="Search frequently asked questions"
+                className="w-full h-8 pl-8 pr-3 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
+              />
+            </div>
+          )}
+        </div>
       </div>
 
       {filteredFaqs.length === 0 ? (
@@ -82,43 +110,58 @@ export const PropertyFaqSection: React.FC<PropertyFaqSectionProps> = ({
         </div>
       ) : (
         <div className="space-y-2">
-          {filteredFaqs.map((faq) => {
-            const isOpen = Boolean(openIds[faq.id]);
-            return (
-              <div
-                key={faq.id}
-                className={`rounded-lg border transition-colors overflow-hidden ${
-                  isOpen
-                    ? 'border-slate-300 bg-white'
-                    : 'border-slate-200 bg-slate-50/80 hover:bg-slate-100/70'
-                }`}
-              >
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  onClick={() => toggleItem(faq.id)}
-                  className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors ${
-                    isOpen ? 'bg-slate-100/80 border-b border-slate-200' : ''
+          {/* Scrollable list container when content exceeds max-height */}
+          <div
+            onWheel={handleScrollChaining}
+            className={`space-y-2 max-h-[440px] sm:max-h-[480px] overscroll-auto ${SUB_SCROLLER_CLASS}`}
+          >
+            {filteredFaqs.map((faq) => {
+              const isOpen = Boolean(openIds[faq.id]);
+              return (
+                <div
+                  key={faq.id}
+                  className={`rounded-lg border transition-colors overflow-hidden ${
+                    isOpen
+                      ? 'border-slate-300 bg-white shadow-2xs'
+                      : 'border-slate-200 bg-slate-50/80 hover:bg-slate-100/70'
                   }`}
                 >
-                  <span className="text-sm font-medium text-slate-900 leading-snug">
-                    {faq.question}
-                  </span>
-                  {isOpen ? (
-                    <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => toggleItem(faq.id)}
+                    className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                      isOpen ? 'bg-slate-100/80 border-b border-slate-200' : ''
+                    }`}
+                  >
+                    <span className="text-sm font-medium text-slate-900 leading-snug">
+                      {faq.question}
+                    </span>
+                    {isOpen ? (
+                      <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                    )}
+                  </button>
 
-                {isOpen && (
-                  <div className="px-4 py-3.5 bg-white text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                    {faq.answer}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+                  {isOpen && (
+                    <div
+                      onWheel={handleScrollChaining}
+                      className="px-4 py-3.5 bg-white text-sm text-slate-700 leading-relaxed whitespace-pre-line max-h-60 overflow-y-auto pr-2 [scrollbar-width:thin] border-t border-slate-100 overscroll-auto"
+                    >
+                      {faq.answer}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {filteredFaqs.length > 6 && (
+            <p className="text-[11px] text-slate-500 text-center pt-0.5">
+              Showing {filteredFaqs.length} questions · Scroll to view all
+            </p>
+          )}
         </div>
       )}
     </section>

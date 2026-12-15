@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { PropertyRecord } from '../types/property';
+import { handleScrollChaining, SUB_SCROLLER_CLASS } from '../utils/scrollChaining';
 
 interface PropertyProsConsSectionProps {
   property: PropertyRecord;
@@ -57,7 +58,10 @@ export const PropertyProsConsSection: React.FC<PropertyProsConsSectionProps> = (
           {prosOpen && (
             <div className="p-4">
               {pros.length > 0 ? (
-                <ol className="space-y-2.5 text-sm text-slate-700 leading-relaxed">
+                <ol
+                  onWheel={handleScrollChaining}
+                  className={`space-y-2.5 text-sm text-slate-700 leading-relaxed max-h-72 overscroll-auto ${SUB_SCROLLER_CLASS}`}
+                >
                   {pros.map((item, idx) => (
                     <li key={`pro-${idx}`} className="flex items-start gap-2.5">
                       <span className="font-mono-nums text-xs font-semibold text-emerald-800 pt-0.5 shrink-0">
@@ -103,7 +107,10 @@ export const PropertyProsConsSection: React.FC<PropertyProsConsSectionProps> = (
           {consOpen && (
             <div className="p-4">
               {cons.length > 0 ? (
-                <ol className="space-y-2.5 text-sm text-slate-700 leading-relaxed">
+                <ol
+                  onWheel={handleScrollChaining}
+                  className={`space-y-2.5 text-sm text-slate-700 leading-relaxed max-h-72 overscroll-auto ${SUB_SCROLLER_CLASS}`}
+                >
                   {cons.map((item, idx) => (
                     <li key={`con-${idx}`} className="flex items-start gap-2.5">
                       <span className="font-mono-nums text-xs font-semibold text-rose-800 pt-0.5 shrink-0">

@@ -143,24 +143,24 @@ export const LocalityGuidePage: React.FC<LocalityGuidePageProps> = ({
   return (
     <article className="min-h-screen bg-[#F8F9FA] text-slate-900 pb-16">
       {/* Editorial Hero Section */}
-      <header className="relative bg-[#0B0D11] text-white overflow-hidden border-b border-slate-900">
+      <header className="relative bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950/70 text-white overflow-hidden border-b border-teal-950/50">
         {!heroImgError && heroImageUrl ? (
           <img
             src={heroImageUrl}
             alt={`${guide.headline}, ${guide.city} residential micro-market`}
             referrerPolicy="no-referrer"
             onError={() => setHeroImgError(true)}
-            className="absolute inset-0 w-full h-full object-cover opacity-40"
+            className="absolute inset-0 w-full h-full object-cover opacity-35"
           />
         ) : (
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-br from-[#16202A] via-[#0E131B] to-[#080A0F]"
+            className="absolute inset-0 bg-gradient-to-br from-slate-950 via-slate-900 to-teal-950"
           />
         )}
         <div
           aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-t from-[#07090C] via-[#07090C]/75 to-black/45"
+          className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/80 to-transparent"
         />
 
         <div className="relative z-10 max-w-[1440px] mx-auto px-6 py-8 sm:py-12">
@@ -176,7 +176,7 @@ export const LocalityGuidePage: React.FC<LocalityGuidePageProps> = ({
                   onClick={onBackToAreas}
                   className="inline-flex items-center gap-1.5 text-slate-200 hover:text-white transition-colors whitespace-nowrap"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5 text-[#E07A48]" />
+                  <ArrowLeft className="w-3.5 h-3.5 text-teal-400" />
                   <span>All Locality Guides</span>
                 </button>
               </li>
@@ -210,7 +210,7 @@ export const LocalityGuidePage: React.FC<LocalityGuidePageProps> = ({
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-end">
             <div className="lg:col-span-8">
-              <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.08em] uppercase text-[#E07A48] mb-3">
+              <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.08em] uppercase text-teal-300 mb-3">
                 <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{guide.corridorKicker}</span>
               </div>
@@ -234,7 +234,7 @@ export const LocalityGuidePage: React.FC<LocalityGuidePageProps> = ({
                     centerCoords: guide.centerCoords,
                   })
                 }
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-xs font-semibold text-white bg-[#C45D27] hover:bg-[#E07A48] rounded-xl transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors whitespace-nowrap shrink-0 shadow-sm"
               >
                 <Compass className="w-4 h-4 shrink-0" />
                 <span>Explore {guide.locality} on Interactive Map</span>
@@ -249,7 +249,7 @@ export const LocalityGuidePage: React.FC<LocalityGuidePageProps> = ({
                 }
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-slate-200 bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 rounded-xl transition-colors whitespace-nowrap shrink-0"
               >
-                <Sparkles className="w-3.5 h-3.5 text-[#E07A48] shrink-0" />
+                <Sparkles className="w-3.5 h-3.5 text-teal-300 shrink-0" />
                 <span>Run AI Search in {guide.locality}</span>
               </button>
             </div>
@@ -263,7 +263,7 @@ export const LocalityGuidePage: React.FC<LocalityGuidePageProps> = ({
                 {guide.marketSnapshot.pricePerSqFtBand}
               </p>
               {liveDbStats?.avgRateText && (
-                <p className="text-[11px] text-[#E07A48] font-mono-nums mt-0.5">
+                <p className="text-[11px] text-teal-300 font-mono-nums mt-0.5">
                   {liveDbStats.avgRateText}
                 </p>
               )}

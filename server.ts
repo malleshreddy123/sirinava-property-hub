@@ -38,7 +38,7 @@ const ai = new GoogleGenAI({
 });
 
 const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 function isTransientGeminiError(error: unknown): boolean {
   const raw = (
@@ -330,7 +330,7 @@ const PROPERTY_PARSE_SCHEMA = {
           carpetAreaSqFt: {
             type: Type.NUMBER,
             description:
-              'RERA carpet area in sq.ft. Read directly if explicitly labeled, otherwise calculate directly from the floor plan room dimensions (summing internal usable rooms: Living/Dining, Bedrooms, Kitchen, Bathrooms/Toilets, Utility, Passages; excluding exterior walls & open balconies). Never blindly duplicate superBuiltUpSqFt for apartments or villas.',
+              'Total Carpet Area in sq.ft. including Utility and Balcony / Sit-out / Deck areas. Calculate directly from the floor plan room dimensions by summing all internal usable rooms (Living/Dining, Bedrooms, Kitchen, Bathrooms/Toilets, Passages, Foyer) PLUS Utility and Balcony / Sit-out / Deck areas (or add Utility & Balcony areas if RERA carpet area is listed without them). Never blindly duplicate superBuiltUpSqFt for apartments or villas.',
           },
           carpetAreaSource: {
             type: Type.STRING,
@@ -971,7 +971,7 @@ Rules across all three project brochure archetypes:
    - INDIVIDUAL UNIT FLOOR PLAN SPLITTING & SIMILAR PLAN GROUPING:
      * Whenever a brochure page or typical floor-plate sheet shows MULTIPLE unit floor plans side-by-side or in a cluster (e.g. Unit 01 & Unit 02 on one page, or 4 flats on a typical floor plan), emit a SEPARATE entry in flatConfigs[] for EVERY distinct unit layout/series/facing AND set brochurePageNumber along with exact normalized 0..1000 crop bounds (floorPlanYMin, floorPlanXMin, floorPlanYMax, floorPlanXMax) tightly framing ONLY that single unit's floor plan (including its room labels, balconies, and dimensions, without overlapping neighboring units).
      * Assign floorPlanGroup on every config so units with identical or mirrored floor plans across different towers/wings/series share the EXACT SAME floorPlanGroup name (e.g. "Type A · 3 BHK 1890"), and populate unitSeries with any unit series / tower stack printed (e.g. "Series 01, 04 · Tower A & B").
-   - Calculate carpetAreaSqFt from each unit's floor plan: if RERA carpet area is printed, set carpetAreaSource = "brochure_stated". Otherwise read every room's internal dimensions on the floor plan image (converting ft/in e.g. 12'0" x 14'6" = 174 sq.ft. or meters to sq.ft.), sum internal usable spaces (living/dining, bedrooms, kitchen, toilets, utility/store, dressing, foyers/passages + ~4% internal partition walls, excluding exterior walls & open balconies), populate carpetAreaRooms, and set carpetAreaSource = "floor_plan_dimensions".
+   - Calculate carpetAreaSqFt from each unit's floor plan including Utility and Balcony / Sit-out / Deck areas: read every room's dimensions on the floor plan image (converting ft/in e.g. 12'0" x 14'6" = 174 sq.ft. or meters to sq.ft.), sum ALL usable unit spaces (living/dining, bedrooms, kitchen, toilets, utility/wash/store, balconies/sit-outs/decks, dressing, foyers/passages + ~4% internal partition walls, excluding only exterior perimeter walls & common building corridors/staircases), populate carpetAreaRooms (including Utility and Balconies), and set carpetAreaSource = "floor_plan_dimensions" (or "brochure_stated" if the brochure explicitly prints Carpet Area inclusive of Balcony & Utility).
 2. VILLA PROJECTS ("Villa"):
    - Villa developments have NO towers: set totalTowers to 0 and towers to [].
    - Extract landExtent (e.g. "18 Acres"), roadWidthsFt (e.g. [33, 40, 60, 80, 100]), and hasClubhouse (boolean).
@@ -3922,7 +3922,7 @@ const CARPET_AREA_CALC_SCHEMA = {
   properties: {
     carpetAreaSqFt: {
       type: Type.NUMBER,
-      description: 'Total calculated RERA carpet area in square feet (rounded integer).',
+      description: 'Total calculated Carpet Area including Utility and Balcony / Sit-out / Deck areas in square feet (rounded integer).',
     },
     source: {
       type: Type.STRING,
@@ -3940,8 +3940,31 @@ const CARPET_AREA_CALC_SCHEMA = {
           room: { type: Type.STRING },
           dimensions: { type: Type.STRING },
           areaSqFt: { type: Type.NUMBER },
+          bounds: {
+            type: Type.OBJECT,
+            description: 'Normalized 0..1000 bounding box of this room inside the floor plan image (0,0 = top-left, 1000,1000 = bottom-right).',
+            properties: {
+              xMin: { type: Type.INTEGER },
+              yMin: { type: Type.INTEGER },
+              xMax: { type: Type.INTEGER },
+              yMax: { type: Type.INTEGER },
+            },
+            required: ['xMin', 'yMin', 'xMax', 'yMax'],
+          },
+          doorSide: {
+            type: Type.STRING,
+            description: 'Wall side of this room where the door opening/swing arc sits on the drawing: "top", "right", "bottom", "left", or "none".',
+          },
+          windowSide: {
+            type: Type.STRING,
+            description: 'Wall side of this room with an exterior window or open balcony rail: "top", "right", "bottom", "left", or "none".',
+          },
+          isMainEntrance: {
+            type: Type.BOOLEAN,
+            description: 'True only for the room/foyer/living zone containing the main unit entrance door with entry arrow.',
+          },
         },
-        required: ['room', 'dimensions', 'areaSqFt'],
+        required: ['room', 'dimensions', 'areaSqFt', 'bounds', 'doorSide', 'windowSide'],
       },
     },
   },
@@ -4075,18 +4098,19 @@ app.post('/api/calculate-carpet-area', async (req, res) => {
     }
 
     const sbuNum = Number(superBuiltUpSqFt) || 0;
-    const promptText = `You are a licensed RERA architectural quantity surveyor.
+    const promptText = `You are a licensed RERA architectural quantity surveyor and CAD spatial annotator.
 Examine the attached floor plan image(s) for unit "${unitLabel || bhk || 'Residential Unit'}" (${propertyType || 'Apartment'}${sbuNum > 0 ? `, Super Built-Up Area: ${sbuNum} sq.ft.` : ''}).
 
 Task:
-1. Check if an explicit RERA Carpet Area is printed on this specific unit's plan or legend. If printed clearly for this unit, use it and set source = "brochure_stated".
-2. Read every labeled internal room and its printed dimensions on the floor plan(s) (e.g., Living, Dining, Family Lounge, Master Bedroom, Bedrooms, Kitchen, Bathrooms/Toilets, Dressing/Walk-in, Study/Home Theater, Maid Room, Internal Passages/Foyer, Utility inside internal walls).
+1. Check if an explicit Carpet Area (inclusive of Utility and Balcony) is printed on this specific unit's plan or legend. Note: If the brochure prints a RERA Carpet Area that excludes Utility or Balcony, you MUST ADD the measured Utility and Balcony / Sit-out / Deck areas to it so carpetAreaSqFt includes internal rooms + Utility + Balcony.
+2. Read every labeled internal room, balcony, sit-out, deck, utility, foyer, and bathroom and its printed dimensions on the primary floor plan image (e.g., Living & Dining, Kitchen, Master Bedroom, Bedrooms, Toilets, Foyer, Balcony, Utility, Study/Home Theater, Maid Room).
    - Convert feet/inches accurately: e.g. 12'-6" x 14'-0" = 12.5 * 14.0 = 175 sq.ft.
    - Convert meters accurately if in metric: 1 sq.m = 10.7639 sq.ft.
-   - List each room in "rooms" with its exact printed dimensions string and rounded areaSqFt.
-3. Calculate total RERA Carpet Area:
-   - Sum all internal usable rooms (excluding external perimeter walls, shafts, open sit-outs/balconies, and common corridors/staircases). Add ~4% for internal partition walls if dimensions are room-clear.
-   - Ensure the calculated carpetAreaSqFt is consistent with the unit's scale (${sbuNum > 0 ? `typically 65% to 82% of Super Built-Up ${sbuNum} sq.ft., never exceeding ${sbuNum} sq.ft. unless clearly labeled otherwise` : 'realistic residential proportions'}).
+    - List each room (including Utility and every Balcony / Sit-out) in "rooms" with its exact printed dimensions string, rounded areaSqFt, AND its precise normalized bounding box "bounds" ({ xMin, yMin, xMax, yMax }) on a 0..1000 scale relative to the full image (where x=0,y=0 is top-left of the image and x=1000,y=1000 is bottom-right of the image). Align bounds tightly to the shared wall centerlines of each room so adjacent rooms touch cleanly edge-to-edge on the drawing (allowing realistic 2D/3D reconstruction of the exact floor plan shape).
+   - Also inspect the door swing arcs and window/glazing lines on the drawing to populate "doorSide" ("top" | "right" | "bottom" | "left" | "none"), "windowSide" ("top" | "right" | "bottom" | "left" | "none"), and "isMainEntrance" (true on the room where the main entry door/arrow sits).
+3. Calculate total Carpet Area (INCLUDING Utility and Balcony / Sit-out / Deck areas):
+   - Sum ALL usable rooms and outdoor unit spaces: Living/Dining, Bedrooms, Kitchen, Bathrooms/Toilets, Utility/Wash/Laundry, Balconies/Sit-outs/Decks/Terrace, Study/Home Theater, Dressing, Foyer, and Passages (add ~4% for internal partition walls if dimensions are room-clear; exclude only external perimeter walls, shafts, and common building corridors/staircases).
+   - Ensure the calculated carpetAreaSqFt is consistent with the unit's scale (${sbuNum > 0 ? `typically 70% to 88% of Super Built-Up ${sbuNum} sq.ft. when Utility & Balconies are included, never exceeding ${sbuNum} sq.ft. unless clearly labeled otherwise` : 'realistic residential proportions'}).
    - Set source = "floor_plan_dimensions" when derived from room dimensions, or "estimated" only if dimensions are completely illegible.`;
 
     const response = await generateContentWithRetry({
@@ -4107,17 +4131,63 @@ Task:
       carpetAreaSqFt?: number;
       source?: string;
       notes?: string;
-      rooms?: Array<{ room?: string; dimensions?: string; areaSqFt?: number }>;
+      rooms?: Array<{
+        room?: string;
+        dimensions?: string;
+        areaSqFt?: number;
+        bounds?: { xMin?: number; yMin?: number; xMax?: number; yMax?: number };
+        doorSide?: string;
+        windowSide?: string;
+        isMainEntrance?: boolean;
+      }>;
+    };
+
+    const normalizeSide = (v?: string): 'top' | 'right' | 'bottom' | 'left' | 'none' | undefined => {
+      const lower = String(v || '').trim().toLowerCase();
+      if (lower === 'top' || lower === 'right' || lower === 'bottom' || lower === 'left' || lower === 'none') {
+        return lower;
+      }
+      return undefined;
     };
 
     const cleanRooms = Array.isArray(parsed.rooms)
       ? parsed.rooms
           .slice(0, 25)
-          .map((r) => ({
-            room: String(r.room || 'Room').trim().slice(0, 60),
-            dimensions: String(r.dimensions || '').trim().slice(0, 40),
-            areaSqFt: Math.max(0, Math.round(Number(r.areaSqFt) || 0)),
-          }))
+          .map((r) => {
+            const b = r.bounds;
+            const rawXMin = Number(b?.xMin);
+            const rawYMin = Number(b?.yMin);
+            const rawXMax = Number(b?.xMax);
+            const rawYMax = Number(b?.yMax);
+            const hasValidBounds =
+              Number.isFinite(rawXMin) &&
+              Number.isFinite(rawYMin) &&
+              Number.isFinite(rawXMax) &&
+              Number.isFinite(rawYMax) &&
+              rawXMax > rawXMin + 10 &&
+              rawYMax > rawYMin + 10;
+            const doorSide = normalizeSide(r.doorSide);
+            const windowSide = normalizeSide(r.windowSide);
+
+            return {
+              room: String(r.room || 'Room').trim().slice(0, 60),
+              dimensions: String(r.dimensions || '').trim().slice(0, 40),
+              areaSqFt: Math.max(0, Math.round(Number(r.areaSqFt) || 0)),
+              ...(hasValidBounds
+                ? {
+                    bounds: {
+                      xMin: Math.max(0, Math.min(985, Math.round(rawXMin))),
+                      yMin: Math.max(0, Math.min(985, Math.round(rawYMin))),
+                      xMax: Math.max(15, Math.min(1000, Math.round(rawXMax))),
+                      yMax: Math.max(15, Math.min(1000, Math.round(rawYMax))),
+                    },
+                  }
+                : {}),
+              ...(doorSide ? { doorSide } : {}),
+              ...(windowSide ? { windowSide } : {}),
+              ...(r.isMainEntrance ? { isMainEntrance: true } : {}),
+            };
+          })
           .filter((r) => r.room && r.areaSqFt > 0)
       : [];
 
@@ -4126,8 +4196,13 @@ Task:
     if (totalCarpet <= 0 && roomSum > 0) {
       totalCarpet = Math.round(roomSum * 1.04);
     }
+    // Ensure Utility & Balcony rooms listed in cleanRooms are always included in totalCarpet
+    if (roomSum > 0 && totalCarpet < roomSum) {
+      const cap = sbuNum > 0 && propertyType !== 'Plot' ? sbuNum : Infinity;
+      totalCarpet = Math.min(cap, Math.round(roomSum));
+    }
     if (sbuNum > 0 && propertyType !== 'Plot' && totalCarpet >= sbuNum && roomSum > 0 && roomSum < sbuNum) {
-      totalCarpet = Math.min(Math.round(sbuNum * 0.85), Math.round(roomSum * 1.04));
+      totalCarpet = Math.min(Math.round(sbuNum * 0.92), Math.round(roomSum * 1.04));
     }
 
     if (totalCarpet <= 0) {
@@ -5051,7 +5126,7 @@ RULES:
 1. Return ONLY exact property "id" values from CATALOG. NEVER invent listings, prices, schools, or travel times.
 2. INR math: 1 Cr = 10000000, 1 Lakh = 100000. Compare budget vs Configs price or minPrice/maxPrice.
 3. Commute & nearby schools: Evaluate Nearby highlights (travelTime/distance/Education/Schools) and real ORR/corridor adjacency (e.g. Financial District, Nanakramguda, Kokapet, Narsingi, Puppalaguda, Gachibowli, Tellapur are within ~5-30m of Financial District; Whitefield/Varthur/Indiranagar/Sarjapur in Bengaluru). Cite only verified DB facts in matchReason (<120 chars).
-4. Set city/propertyType/possessionStatus to "all" unless explicitly constrained by the query. Return matchedProperties ordered best-first, or [] + factual databaseNote if zero fit.`;
+4. NEVER invent filters not explicitly requested in QUERY: keep bhk=[] and minPrice=null and maxPrice=null and paymentPlans=[] unless the query specifically asks for them; set city/propertyType/possessionStatus/sellerType to "all" unless explicitly constrained by QUERY. Return matchedProperties ordered best-first, or [] + factual databaseNote if zero fit.`;
 
     const promptText = `QUERY: "${rawQuery}" | CITY_HINT: "${activeCity || 'all'}"
 CATALOG:
@@ -5180,6 +5255,534 @@ ${compactCatalogText}`;
       console.error('Error in /api/ai-property-search:', error);
     } else {
       console.warn(`[/api/ai-property-search] status ${formatted.status}: ${formatted.message}`);
+    }
+    return res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+const ASK_AI_ANSWER_POINT_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    label: {
+      type: Type.STRING,
+      description: 'Short bold topic label (e.g. "RERA ID", "Base Rate & Floor Rise", "Kokapet ₹/Sq.Ft.", "Approved Banks", "Key Comparison").',
+    },
+    value: {
+      type: Type.STRING,
+      description: 'Crisp, factual answer grounded strictly in CATALOG, CORRIDOR_GUIDES, or PORTAL_SUMMARY.',
+    },
+  },
+  required: ['label', 'value'],
+};
+
+const ASK_AI_RECOMMENDATION_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    propertyId: {
+      type: Type.STRING,
+      description: 'Exact property "id" from CATALOG. Must exist verbatim in CATALOG.',
+    },
+    title: {
+      type: Type.STRING,
+      description: 'Exact project title from CATALOG.',
+    },
+    priceRange: {
+      type: Type.STRING,
+      description:
+        'Verified INR price range or monthly rent from CATALOG. Never invent numbers.',
+    },
+    whyItStandsOut: {
+      type: Type.STRING,
+      description:
+        'Crisp 1-sentence reason highlighting verified connectivity, builder track record, cost sheet, amenities, or payment flexibility from CATALOG.',
+    },
+    details: {
+      type: Type.STRING,
+      description:
+        'Concise factual line citing verified CATALOG fields: BHK types, possession status, area/plot size, unit count, amenities, RERA or completion date.',
+    },
+    povLabel: {
+      type: Type.STRING,
+      description:
+        'Must be either "Investor POV" or "Home Buyer POV" matching user intent.',
+    },
+    povText: {
+      type: Type.STRING,
+      description:
+        'Grounded 1-sentence perspective referencing real corridor proximity, IT hubs, schools, rental yield, or payment plans.',
+    },
+  },
+  required: [
+    'propertyId',
+    'title',
+    'priceRange',
+    'whyItStandsOut',
+    'details',
+    'povLabel',
+    'povText',
+  ],
+};
+
+const ASK_AI_CONVERSATIONAL_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    greeting: {
+      type: Type.STRING,
+      description:
+        'Warm short greeting on first turn (e.g. "Hey Suresh!" if userName provided, else "Hey there!"). Keep empty string on follow-up turns.',
+    },
+    intro: {
+      type: Type.STRING,
+      description:
+        'Direct, clear 1–3 sentence answer addressing the exact user question naturally.',
+    },
+    answerPoints: {
+      type: Type.ARRAY,
+      items: ASK_AI_ANSWER_POINT_SCHEMA,
+      description:
+        'Optional 2 to 6 structured key-value answer bullets when answering specific project details (cost sheet, RERA, banks, specs, FAQs), comparisons, corridor benchmarks, or general buyer questions. Empty array if a project list alone answers best.',
+    },
+    sectionHeading: {
+      type: Type.STRING,
+      description:
+        'Bold list title reflecting the exact count and topic (e.g. "4 Recommended Projects in Kokapet"). Empty string if 0 recommendations.',
+    },
+    recommendations: {
+      type: Type.ARRAY,
+      items: ASK_AI_RECOMMENDATION_SCHEMA,
+      description:
+        'Up to 6 best-fit verified projects from CATALOG (or up to 10 if user explicitly asks for all/10). Empty array if question is purely informational with no specific project list needed.',
+    },
+    outro: {
+      type: Type.STRING,
+      description:
+        'Brief 1-sentence closing tip or transparent note if exact criteria had to be broadened.',
+    },
+    followUpPrompts: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: '2 to 3 short clickable follow-up questions (<55 chars each).',
+    },
+  },
+  required: [
+    'greeting',
+    'intro',
+    'answerPoints',
+    'sectionHeading',
+    'recommendations',
+    'outro',
+    'followUpPrompts',
+  ],
+};
+
+const askAiServerCache = new Map<string, { expiresAt: number; data: Record<string, unknown> }>();
+
+app.post('/api/ask-ai-search', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(500).json({
+        error: 'Gemini API key is not configured on the server.',
+      });
+    }
+
+    const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 1200) : '';
+    const userName =
+      typeof req.body?.userName === 'string' ? req.body.userName.trim().slice(0, 60) : '';
+    const rawCatalog = Array.isArray(req.body?.catalog) ? req.body.catalog : [];
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    const portalSummary =
+      typeof req.body?.portalSummary === 'string'
+        ? req.body.portalSummary.trim().slice(0, 900)
+        : '';
+    const rawGuides = Array.isArray(req.body?.corridorGuides) ? req.body.corridorGuides : [];
+    const rawPrefs =
+      req.body?.preferences && typeof req.body.preferences === 'object'
+        ? (req.body.preferences as Record<string, unknown>)
+        : {};
+
+    if (!rawQuery) {
+      return res.status(400).json({ error: 'Please enter a question or search prompt.' });
+    }
+    if (rawCatalog.length === 0) {
+      return res.status(400).json({
+        error: 'No verified properties are currently loaded in the database.',
+      });
+    }
+
+    interface RichAskAiCatalogItem extends AiSearchCatalogItem {
+      reraId?: string;
+      listingType?: string;
+      landExtent?: string;
+      totalTowers?: number;
+      roadWidthsFt?: number[];
+      hasClubhouse?: boolean;
+      groupBuyMaxSavings?: string;
+      costSheetSummary?: string;
+      specsSummary?: string;
+      prosConsSummary?: string;
+      faqsSummary?: string;
+      builderSummary?: string;
+      rentalSummary?: string;
+    }
+
+    const sanitizedCatalog: RichAskAiCatalogItem[] = rawCatalog
+      .slice(0, 40)
+      .filter((item: unknown): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string')
+      )
+      .map((item: Record<string, unknown>) => ({
+        id: String(item.id),
+        title: String(item.title || '').slice(0, 120),
+        developer: String(item.developer || '').slice(0, 80),
+        city: String(item.city || '').slice(0, 50),
+        locality: String(item.locality || '').slice(0, 60),
+        propertyType: String(item.propertyType || 'Apartment'),
+        possessionStatus: String(item.possessionStatus || ''),
+        completionDate: String(item.completionDate || '').slice(0, 30),
+        reraId: String(item.reraId || '').slice(0, 60),
+        listingType: String(item.listingType || '').slice(0, 24),
+        minPrice: Number(item.minPrice) || 0,
+        maxPrice: Number(item.maxPrice) || 0,
+        priceDisplay: String(item.priceDisplay || ''),
+        minAreaSqFt: Number(item.minAreaSqFt) || 0,
+        maxAreaSqFt: Number(item.maxAreaSqFt) || 0,
+        totalUnits: Number(item.totalUnits) || 0,
+        totalTowers: Number(item.totalTowers) || 0,
+        landExtent: String(item.landExtent || '').slice(0, 50),
+        roadWidthsFt: Array.isArray(item.roadWidthsFt)
+          ? item.roadWidthsFt.map(Number).filter((n) => n > 0).slice(0, 4)
+          : [],
+        hasClubhouse: Boolean(item.hasClubhouse),
+        groupBuyMaxSavings: String(item.groupBuyMaxSavings || '').slice(0, 40),
+        bhkOptions: Array.isArray(item.bhkOptions) ? item.bhkOptions.map(String).slice(0, 6) : [],
+        paymentPlans: Array.isArray(item.paymentPlans) ? item.paymentPlans.map(String).slice(0, 8) : [],
+        amenities: Array.isArray(item.amenities) ? item.amenities.map(String).slice(0, 8) : [],
+        approvedBanks: Array.isArray(item.approvedBanks) ? item.approvedBanks.map(String).slice(0, 8) : [],
+        isGroupBuyEnabled: Boolean(item.isGroupBuyEnabled),
+        description: String(item.description || '').slice(0, 160),
+        costSheetSummary: String(item.costSheetSummary || '').slice(0, 280),
+        specsSummary: String(item.specsSummary || '').slice(0, 200),
+        prosConsSummary: String(item.prosConsSummary || '').slice(0, 220),
+        faqsSummary: String(item.faqsSummary || '').slice(0, 260),
+        builderSummary: String(item.builderSummary || '').slice(0, 160),
+        rentalSummary: String(item.rentalSummary || '').slice(0, 140),
+        highlights: Array.isArray(item.highlights)
+          ? item.highlights.slice(0, 5).map((h: Record<string, unknown>) => ({
+              category: String(h?.category || ''),
+              name: String(h?.name || ''),
+              distance: String(h?.distance || ''),
+              travelTime: String(h?.travelTime || ''),
+            }))
+          : [],
+        configs: Array.isArray(item.configs)
+          ? item.configs.slice(0, 5).map((c: Record<string, unknown>) => ({
+              label: String(c?.label || ''),
+              bhk: String(c?.bhk || ''),
+              areaSqFt: Number(c?.areaSqFt) || 0,
+              price: Number(c?.price) || 0,
+              facing: String(c?.facing || ''),
+              plotSizeSqYards: Number(c?.plotSizeSqYards) || 0,
+            }))
+          : [],
+      }));
+
+    const catalogById = new Map<string, RichAskAiCatalogItem>(
+      sanitizedCatalog.map((item) => [item.id, item])
+    );
+
+    const compactCatalogText = sanitizedCatalog
+      .map((item, idx) => {
+        const baseLine = buildCompactCatalogLine(item);
+        const extras: string[] = [];
+        if (item.reraId) extras.push(`RERA:${item.reraId}`);
+        if (item.listingType && item.listingType !== 'new_development') {
+          extras.push(`Listing:${item.listingType}`);
+        }
+        if (item.rentalSummary) extras.push(`Rental:${item.rentalSummary}`);
+        if (item.landExtent) extras.push(`Land:${item.landExtent}`);
+        if (item.totalTowers && item.totalTowers > 0) extras.push(`Towers:${item.totalTowers}`);
+        if (item.totalUnits && item.totalUnits > 0) extras.push(`Units:${item.totalUnits}`);
+        if (item.roadWidthsFt && item.roadWidthsFt.length > 0) {
+          extras.push(`Roads:${item.roadWidthsFt.join('/')}ft`);
+        }
+        if (item.groupBuyMaxSavings) extras.push(`GroupSavings:${item.groupBuyMaxSavings}`);
+        if (item.approvedBanks && item.approvedBanks.length > 0) {
+          extras.push(`Banks:${item.approvedBanks.join(',')}`);
+        }
+        // Only send deep dossier details for the top 10 prioritized projects to keep prompt blazing fast
+        if (idx < 10) {
+          if (item.costSheetSummary) extras.push(`CostSheet:${item.costSheetSummary}`);
+          if (item.specsSummary) extras.push(`Specs:${item.specsSummary}`);
+          if (item.prosConsSummary) extras.push(`ProsCons:${item.prosConsSummary}`);
+          if (item.faqsSummary) extras.push(`FAQs:${item.faqsSummary}`);
+          if (item.builderSummary) extras.push(`Builder:${item.builderSummary}`);
+          if (item.description) extras.push(`Note:${item.description}`);
+        }
+        return `${idx + 1}. ${baseLine}${extras.length ? ` | ${extras.join(' | ')}` : ''}`;
+      })
+      .join('\n');
+
+    const corridorContextText = (rawGuides as unknown[])
+      .slice(0, 8)
+      .map((g: unknown) => String(g).trim().slice(0, 320))
+      .filter(Boolean)
+      .join('\n');
+
+    const prefBits: string[] = [];
+    if (typeof rawPrefs.city === 'string' && rawPrefs.city && rawPrefs.city !== 'all') {
+      prefBits.push(`Preferred City: ${rawPrefs.city}`);
+    }
+    if (typeof rawPrefs.intent === 'string' && rawPrefs.intent) {
+      prefBits.push(`Buyer Goal: ${rawPrefs.intent}`);
+    }
+    if (typeof rawPrefs.propertyType === 'string' && rawPrefs.propertyType && rawPrefs.propertyType !== 'all') {
+      prefBits.push(`Property Type: ${rawPrefs.propertyType}`);
+    }
+    if (typeof rawPrefs.maxBudget === 'number' && rawPrefs.maxBudget > 0) {
+      const budgetCr =
+        rawPrefs.maxBudget >= 10_000_000
+          ? `₹${(rawPrefs.maxBudget / 10_000_000).toFixed(2).replace(/\.?0+$/, '')} Cr`
+          : `₹${Math.round(rawPrefs.maxBudget / 100_000)} Lakhs`;
+      prefBits.push(`Max Budget Preference: ${budgetCr}`);
+    }
+    if (Array.isArray(rawPrefs.bhk) && rawPrefs.bhk.length > 0) {
+      prefBits.push(`Preferred Configurations: ${rawPrefs.bhk.map(String).join(', ')}`);
+    }
+
+    const sanitizedHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = (
+      rawHistory as unknown[]
+    )
+      .slice(-6)
+      .filter(
+        (turn: unknown): turn is { role: 'user' | 'assistant'; text: string } =>
+          Boolean(
+            turn &&
+              typeof turn === 'object' &&
+              ((turn as { role?: unknown }).role === 'user' ||
+                (turn as { role?: unknown }).role === 'assistant') &&
+              typeof (turn as { text?: unknown }).text === 'string' &&
+              (turn as { text: string }).text.trim().length > 0
+          )
+      )
+      .map((turn: { role: 'user' | 'assistant'; text: string }) => ({
+        role: turn.role === 'assistant' ? ('model' as const) : ('user' as const),
+        parts: [{ text: turn.text.trim().slice(0, 1200) }],
+      }));
+
+    while (sanitizedHistory.length > 0 && sanitizedHistory[0].role === 'model') {
+      sanitizedHistory.shift();
+    }
+
+    const cacheKey = `${rawQuery.toLowerCase()}::${userName.toLowerCase()}::${prefBits.join('|')}::${sanitizedHistory
+      .map((h) => h.parts[0].text.slice(0, 80))
+      .join('~')}::${sanitizedCatalog
+      .slice(0, 12)
+      .map((c) => `${c.id}:${c.minPrice}`)
+      .join(',')}`;
+
+    const cached = askAiServerCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return res.json({ data: cached.data });
+    }
+
+    const isFirstTurn = sanitizedHistory.length === 0;
+    const firstName = userName ? userName.split(/\s+/)[0] : '';
+
+    const systemInstruction = `You are the Sirinava Estates Real Estate AI Advisor & Portal Search Engine.
+Answer ANY property-related question in the portal accurately and concisely:
+- Project discovery (budget, BHK, area/sq.ft./sq.yd., facing, possession, amenities, schools, commute, villas, plots, penthouses, rentals, resale, group buy).
+- Project deep dives (RERA ID, base rate/sq.ft., floor rise, parking/clubhouse fees, GST/stamp duty, payment schedules like OTP/20:80/50:50/No Pre-EMI, approved banks, specifications, pros/cons, builder profile, FAQs).
+- Multi-project comparisons & corridor/market benchmarks (price/sq.ft. bands, rental yields, top schools/hospitals, ORR/metro connectivity, RERA due-diligence).
+
+STRICT RULES:
+1. NEVER invent projects, prices, RERA IDs, unit counts, or distances. Use ONLY CATALOG, CORRIDOR_GUIDES, and PORTAL_SUMMARY for portal specifics.
+2. INR math: 1 Cr = 10000000 INR, 1 Lakh = 100000 INR.
+3. Typo tolerance: Silently resolve misspellings/partial localities ("lokaapet"/"kokapat"/"kokap" -> Kokapet, "narsngi" -> Narsingi, "tellpur" -> Tellapur, "bengalor" -> Bengaluru).
+4. First turn greeting: ${firstName ? `"Hey ${firstName}!"` : `"Hey there!"`} (empty string on follow-ups).
+5. Keep output crisp & fast: fill "answerPoints" for direct facts/cost sheets/comparisons/corridor questions, and "recommendations" (default up to 5 best-fit projects unless user asks for more) for project shortlists. Ensure sectionHeading matches the exact returned recommendations count.
+
+${portalSummary ? `PORTAL_SUMMARY: ${portalSummary}\n` : ''}${prefBits.length > 0 ? `PREFERENCES: ${prefBits.join(' | ')}\n` : ''}${corridorContextText ? `CORRIDOR_GUIDES:\n${corridorContextText}\n` : ''}USER: ${firstName || 'Guest'} | FIRST_TURN: ${isFirstTurn ? 'yes' : 'no'}
+CATALOG (${sanitizedCatalog.length} projects):
+${compactCatalogText}`;
+
+    const contents = [
+      ...sanitizedHistory,
+      { role: 'user' as const, parts: [{ text: rawQuery }] },
+    ];
+
+    // Fast path: use gemini-3.5-flash-lite with ThinkingLevel.MINIMAL for sub-second speed, fallback to gemini-4-hydrogen on transient issues
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: FALLBACK_GEMINI_MODEL,
+        contents,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: ASK_AI_CONVERSATIONAL_SCHEMA,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        },
+      });
+    } catch (fastErr) {
+      if (!isTransientGeminiError(fastErr) || isQuotaExhaustedError(fastErr)) {
+        throw fastErr;
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      response = await ai.models.generateContent({
+        model: PRIMARY_GEMINI_MODEL,
+        contents,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: ASK_AI_CONVERSATIONAL_SCHEMA,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+    }
+
+    const rawText = response.text?.trim() || '';
+    if (!rawText) {
+      return res.status(502).json({ error: 'Ask AI returned an empty response.' });
+    }
+
+    const parsedJson = JSON.parse(rawText) as Record<string, unknown>;
+    const rawRecs = Array.isArray(parsedJson.recommendations) ? parsedJson.recommendations : [];
+    const seenIds = new Set<string>();
+
+    const verifiedRecommendations: Array<{
+      propertyId: string;
+      title: string;
+      priceRange: string;
+      whyItStandsOut: string;
+      details: string;
+      povLabel: string;
+      povText: string;
+    }> = [];
+
+    for (const item of rawRecs) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const pid = typeof rec.propertyId === 'string' ? rec.propertyId.trim() : '';
+      const cat = pid ? catalogById.get(pid) : undefined;
+      if (!cat || seenIds.has(pid)) continue;
+      seenIds.add(pid);
+
+      const fallbackPrice =
+        cat.priceDisplay ||
+        (cat.minPrice
+          ? `₹${(cat.minPrice / 10_000_000).toFixed(2).replace(/\.?0+$/, '')} Cr`
+          : 'Price on request');
+
+      verifiedRecommendations.push({
+        propertyId: cat.id,
+        title: cat.title,
+        priceRange:
+          typeof rec.priceRange === 'string' && rec.priceRange.trim()
+            ? rec.priceRange.trim().slice(0, 100)
+            : fallbackPrice,
+        whyItStandsOut:
+          typeof rec.whyItStandsOut === 'string' && rec.whyItStandsOut.trim()
+            ? rec.whyItStandsOut.trim().slice(0, 260)
+            : `${cat.propertyType || 'Residential'} development by ${cat.developer || 'verified developer'} in ${cat.locality || cat.city || 'prime corridor'}.`,
+        details:
+          typeof rec.details === 'string' && rec.details.trim()
+            ? rec.details.trim().slice(0, 320)
+            : [
+                (cat.bhkOptions || []).join(', '),
+                cat.possessionStatus,
+                cat.totalUnits ? `${cat.totalUnits} units` : '',
+                (cat.amenities || []).slice(0, 3).join(', '),
+              ]
+                .filter(Boolean)
+                .join(', '),
+        povLabel:
+          typeof rec.povLabel === 'string' && rec.povLabel.trim()
+            ? rec.povLabel.trim().slice(0, 32)
+            : 'Buyer POV',
+        povText:
+          typeof rec.povText === 'string' && rec.povText.trim()
+            ? rec.povText.trim().slice(0, 260)
+            : `Located in ${cat.locality || cat.city || 'key growth corridor'} with ${cat.possessionStatus || 'verified RERA'} status.`,
+      });
+    }
+
+    const answerPoints = Array.isArray(parsedJson.answerPoints)
+      ? parsedJson.answerPoints
+          .filter(
+            (pt: unknown): pt is { label: string; value: string } =>
+              Boolean(
+                pt &&
+                  typeof pt === 'object' &&
+                  typeof (pt as { label?: unknown }).label === 'string' &&
+                  typeof (pt as { value?: unknown }).value === 'string'
+              )
+          )
+          .map((pt) => ({
+            label: pt.label.trim().slice(0, 80),
+            value: pt.value.trim().slice(0, 360),
+          }))
+          .filter((pt) => pt.label && pt.value)
+          .slice(0, 8)
+      : [];
+
+    const followUpPrompts = Array.isArray(parsedJson.followUpPrompts)
+      ? parsedJson.followUpPrompts
+          .map(String)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 3)
+      : [];
+
+    const greeting =
+      isFirstTurn && typeof parsedJson.greeting === 'string'
+        ? parsedJson.greeting.trim().slice(0, 80)
+        : '';
+
+    const intro =
+      typeof parsedJson.intro === 'string' && parsedJson.intro.trim()
+        ? parsedJson.intro.trim().slice(0, 800)
+        : `Here is what I found in our verified property catalog for "${rawQuery}".`;
+
+    const rawSectionHeading =
+      typeof parsedJson.sectionHeading === 'string' ? parsedJson.sectionHeading.trim().slice(0, 120) : '';
+
+    const sectionHeading =
+      verifiedRecommendations.length === 0
+        ? ''
+        : rawSectionHeading || `${verifiedRecommendations.length} Recommended Projects`;
+
+    const outro =
+      typeof parsedJson.outro === 'string' ? parsedJson.outro.trim().slice(0, 500) : '';
+
+    const responseData = {
+      greeting,
+      intro,
+      answerPoints,
+      sectionHeading,
+      recommendations: verifiedRecommendations,
+      outro,
+      followUpPrompts,
+    };
+
+    if (askAiServerCache.size >= 120) {
+      const oldestKey = askAiServerCache.keys().next().value;
+      if (oldestKey) askAiServerCache.delete(oldestKey);
+    }
+    askAiServerCache.set(cacheKey, {
+      expiresAt: Date.now() + 120_000,
+      data: responseData,
+    });
+
+    return res.json({ data: responseData });
+  } catch (error) {
+    const formatted = formatGeminiError(
+      error,
+      'Failed to run Ask AI property search.'
+    );
+    if (formatted.status >= 500 && formatted.status !== 503) {
+      console.error('Error in /api/ask-ai-search:', error);
+    } else {
+      console.warn(`[/api/ask-ai-search] status ${formatted.status}: ${formatted.message}`);
     }
     return res.status(formatted.status).json({ error: formatted.message });
   }

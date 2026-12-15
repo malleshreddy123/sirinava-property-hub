@@ -1,5 +1,6 @@
 import { PropertyRecord } from '../types/property';
 import { getPropertyRatePerSqFt } from './propertyMetrics';
+import { fuzzyMatchesQuery } from './fuzzySearch';
 
 export interface ComplianceCheckItem {
   key: string;
@@ -532,10 +533,8 @@ export function computeGranularIntelligence(
         p.city,
         p.reraId || '',
         p.landExtent || '',
-      ]
-        .join(' ')
-        .toLowerCase();
-      if (!hay.includes(q)) return false;
+      ].join(' ');
+      if (!fuzzyMatchesQuery(scope.query, hay)) return false;
     }
     return true;
   });

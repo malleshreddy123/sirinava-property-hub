@@ -42,6 +42,7 @@ import {
   FloorPlanLayoutAnalysis,
   InquiryRecord,
   InquiryStatus,
+  NormalizedLayoutBox,
   PAYMENT_PLAN_OPTIONS,
   PaymentPlanOption,
   PlanComponentPricingProfile,
@@ -1063,15 +1064,47 @@ function sanitizePropertyPayload(
     return url;
   };
 
+  const sanitizeRoomBounds = (raw: unknown): NormalizedLayoutBox | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const b = raw as Record<string, unknown>;
+    const xMin = Math.max(0, Math.min(999, Math.round(Number(b.xMin))));
+    const yMin = Math.max(0, Math.min(999, Math.round(Number(b.yMin))));
+    const xMax = Math.max(xMin + 10, Math.min(1000, Math.round(Number(b.xMax))));
+    const yMax = Math.max(yMin + 10, Math.min(1000, Math.round(Number(b.yMax))));
+    if (
+      !Number.isFinite(xMin) ||
+      !Number.isFinite(yMin) ||
+      !Number.isFinite(xMax) ||
+      !Number.isFinite(yMax)
+    ) {
+      return undefined;
+    }
+    return { xMin, yMin, xMax, yMax };
+  };
+
+  const sanitizeWallSide = (val: unknown) =>
+    val === 'top' || val === 'right' || val === 'bottom' || val === 'left' || val === 'none'
+      ? val
+      : undefined;
+
   const sanitizeCarpetRooms = (rooms?: FlatConfig['carpetAreaRooms']) => {
     if (!Array.isArray(rooms) || rooms.length === 0) return undefined;
     const cleaned = rooms
       .slice(0, 25)
-      .map((r) => ({
-        room: clampString(r.room, 60, 'Room'),
-        dimensions: clampString(r.dimensions, 40, ''),
-        areaSqFt: Math.max(0, Math.round(Number(r.areaSqFt) || 0)),
-      }))
+      .map((r) => {
+        const bounds = sanitizeRoomBounds(r.bounds);
+        const doorSide = sanitizeWallSide(r.doorSide);
+        const windowSide = sanitizeWallSide(r.windowSide);
+        return {
+          room: clampString(r.room, 60, 'Room'),
+          dimensions: clampString(r.dimensions, 40, ''),
+          areaSqFt: Math.max(0, Math.round(Number(r.areaSqFt) || 0)),
+          ...(bounds ? { bounds } : {}),
+          ...(doorSide ? { doorSide } : {}),
+          ...(windowSide ? { windowSide } : {}),
+          ...(r.isMainEntrance ? { isMainEntrance: true } : {}),
+        };
+      })
       .filter((r) => r.areaSqFt > 0);
     return cleaned.length > 0 ? cleaned : undefined;
   };
@@ -1298,7 +1331,7 @@ function sanitizePropertyPayload(
     possessionStatus: validPossessionStatus,
     publishStatus: validPublishStatus,
     address: safeAddress,
-    locality: clampString(input.locality, FIELD_LIMITS.LOCALITY_MAX, 'Kokapet'),
+    locality: clampString(input.locality, FIELD_LIMITS.LOCALITY_MAX, 'Unspecified'),
     city: clampString(input.city, FIELD_LIMITS.CITY_MAX, 'Hyderabad'),
     lat,
     lng,
@@ -3281,11 +3314,32 @@ export async function updatePropertyFlatConfigs(
       const rooms = Array.isArray(f.carpetAreaRooms)
         ? f.carpetAreaRooms
             .slice(0, 25)
-            .map((r) => ({
-              room: clampString(r.room, 60, 'Room'),
-              dimensions: clampString(r.dimensions, 40, ''),
-              areaSqFt: Math.max(0, Math.round(Number(r.areaSqFt) || 0)),
-            }))
+            .map((r) => {
+              const b = r.bounds;
+              const hasBounds =
+                b &&
+                Number.isFinite(Number(b.xMin)) &&
+                Number.isFinite(Number(b.yMin)) &&
+                Number.isFinite(Number(b.xMax)) &&
+                Number.isFinite(Number(b.yMax)) &&
+                Number(b.xMax) > Number(b.xMin) &&
+                Number(b.yMax) > Number(b.yMin);
+              return {
+                room: clampString(r.room, 60, 'Room'),
+                dimensions: clampString(r.dimensions, 40, ''),
+                areaSqFt: Math.max(0, Math.round(Number(r.areaSqFt) || 0)),
+                ...(hasBounds
+                  ? {
+                      bounds: {
+                        xMin: Math.max(0, Math.min(990, Math.round(Number(b.xMin)))),
+                        yMin: Math.max(0, Math.min(990, Math.round(Number(b.yMin)))),
+                        xMax: Math.max(10, Math.min(1000, Math.round(Number(b.xMax)))),
+                        yMax: Math.max(10, Math.min(1000, Math.round(Number(b.yMax)))),
+                      },
+                    }
+                  : {}),
+              };
+            })
             .filter((r) => r.areaSqFt > 0)
         : undefined;
       const source =

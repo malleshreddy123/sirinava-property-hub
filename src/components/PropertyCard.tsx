@@ -90,12 +90,12 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
     <article
       onMouseEnter={() => onHover?.(property.id)}
       onMouseLeave={() => onHover?.(null)}
-      className={`group bg-white rounded-xl border transition-all duration-150 overflow-hidden flex flex-col ${
+      className={`group bg-white rounded-2xl border transition-all duration-150 overflow-hidden flex flex-col ${
         isSelectedForCompare
           ? 'border-teal-700 ring-2 ring-teal-700/15 shadow-sm'
           : isHighlighted
             ? 'border-teal-700 shadow-md -translate-y-0.5'
-            : 'border-slate-200 hover:border-slate-300 hover:shadow-sm hover:-translate-y-0.5'
+            : 'border-slate-200/90 hover:border-slate-300 hover:shadow-sm hover:-translate-y-0.5'
       }`}
     >
       {/* Elevation Photo Slot — clicking navigates to full property details */}
@@ -150,7 +150,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
                 e.stopPropagation();
                 onToggleCompare(property);
               }}
-              className={`h-9 px-2.5 sm:px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+              className={`h-9 px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold border backdrop-blur-xs transition-colors whitespace-nowrap shrink-0 ${
                 isSelectedForCompare
                   ? 'bg-teal-700 border-teal-700 text-white'
                   : 'bg-white/95 border-slate-200 text-slate-800 hover:border-teal-700 hover:text-teal-800 disabled:opacity-50 disabled:cursor-not-allowed'
@@ -177,7 +177,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
             aria-label={`Contact on WhatsApp about ${property.title}`}
             title={`Start WhatsApp conversation for ${property.title}`}
             onClick={(e) => e.stopPropagation()}
-            className="h-9 px-2.5 sm:px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-semibold border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
+            className="h-9 px-2.5 sm:px-3 rounded-xl inline-flex items-center gap-1.5 text-xs font-semibold border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition-colors whitespace-nowrap shrink-0"
           >
             <MessageCircle className="w-3.5 h-3.5 shrink-0" />
             <span>WhatsApp</span>
@@ -191,7 +191,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
             e.stopPropagation();
             onToggleSave(property);
           }}
-          className={`absolute top-3 right-3 w-9 h-9 rounded-lg flex items-center justify-center transition-colors border ${
+          className={`absolute top-3 right-3 w-9 h-9 rounded-xl flex items-center justify-center transition-colors border backdrop-blur-xs ${
             isSaved
               ? 'bg-teal-700 border-teal-700 text-white'
               : 'bg-white/95 border-slate-200 text-slate-700 hover:text-teal-700'
@@ -216,16 +216,16 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
       >
         <div className="space-y-3">
           <div>
-            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 mb-1">
-              <span className="truncate">
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mb-1">
+              <span className="truncate font-medium">
                 {property.propertyType} · {property.possessionStatus}
               </span>
-              <span className="font-mono-nums text-xs font-semibold text-slate-950 whitespace-nowrap shrink-0">
+              <span className="font-mono-nums text-sm font-bold text-teal-900 whitespace-nowrap shrink-0">
                 {displayMetrics.priceDisplay}
               </span>
             </div>
 
-            <h3 className="font-display text-base font-semibold text-slate-950 leading-snug truncate group-hover:text-teal-800 transition-colors">
+            <h3 className="font-display text-lg font-semibold text-slate-950 leading-snug truncate group-hover:text-teal-800 transition-colors">
               <a
                 href={getCanonicalProjectPath(property.id)}
                 onClick={(e) => {
@@ -242,11 +242,11 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
             </h3>
           </div>
 
-          {/* Two-Column Metadata Grid */}
+          {/* Two-Column Unboxed Metadata Grid */}
           <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1.5 items-center pt-2.5 border-t border-slate-100">
             <div className="min-w-0 space-y-1.5 text-xs">
               <div className="flex items-center gap-1.5 text-slate-800 font-medium min-w-0">
-                <Building2 className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
                 <span className="truncate">{property.developer}</span>
               </div>
               <div className="flex items-center gap-1.5 text-slate-600 min-w-0">
@@ -257,13 +257,13 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
               </div>
             </div>
 
-            <div className="shrink-0 flex flex-col items-end space-y-1.5">
-              <span className="inline-flex items-center gap-1 font-mono-nums text-xs font-medium text-slate-800 whitespace-nowrap">
-                <Maximize2 className="w-3 h-3 text-slate-500 shrink-0" aria-hidden="true" />
+            <div className="shrink-0 flex flex-col items-end space-y-1">
+              <span className="inline-flex items-center gap-1 font-mono-nums text-xs font-medium text-slate-700 whitespace-nowrap">
+                <Maximize2 className="w-3 h-3 text-slate-400 shrink-0" aria-hidden="true" />
                 {areaRangeText}
               </span>
 
-              <span className="inline-flex items-center gap-1 font-mono-nums text-[11px] font-semibold text-emerald-800 bg-emerald-50/80 border border-emerald-200 rounded-md px-2 py-0.5 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1 font-mono-nums text-xs font-semibold text-emerald-800 whitespace-nowrap">
                 <Calendar className="w-3 h-3 text-emerald-700 shrink-0" aria-hidden="true" />
                 {possessionMonthYear || property.possessionStatus}
               </span>
@@ -289,13 +289,13 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
                     onOpenWebsite(property);
                   }}
                   title={`Open dedicated ${property.title} website`}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold text-slate-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 transition-colors whitespace-nowrap"
                 >
                   <Globe className="w-3 h-3 text-amber-700" />
                   Website
                 </button>
               )}
-              <span className="inline-flex items-center gap-0.5 text-teal-700 font-medium shrink-0">
+              <span className="inline-flex items-center gap-0.5 text-teal-700 font-semibold shrink-0">
                 Inspect
                 <ChevronRight className="w-3.5 h-3.5" />
               </span>
@@ -305,7 +305,7 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
           {matchReason && (
             <p
               title={matchReason}
-              className="text-[11px] font-medium text-teal-800 truncate"
+              className="text-xs font-medium text-teal-800 truncate"
             >
               {matchReason}
             </p>

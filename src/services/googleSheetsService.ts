@@ -235,7 +235,7 @@ export async function fetchSpreadsheetRows(
       possessionStatus: pickField(rawRow, ['possession status', 'possession', 'stage', 'status']),
       reraId: pickField(rawRow, ['rera id', 'rera', 'rera number', 'permit']),
       city: city || 'Hyderabad',
-      locality: locality || (!city || city.toLowerCase() === 'hyderabad' ? 'Kokapet' : ''),
+      locality: locality || '',
       address: address || [locality, city || 'Hyderabad'].filter(Boolean).join(', '),
       googleMapsUrl: pickField(rawRow, [
         'google map link',

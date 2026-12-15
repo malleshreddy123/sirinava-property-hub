@@ -9,6 +9,7 @@ import {
   getSanitizedPropertyMetrics,
   isPlausibleUnitPrice,
 } from './propertyMetrics';
+import { scoreFuzzyQueryAgainstText } from './fuzzySearch';
 
 export const ALL_PROPERTIES_FILTERS: SearchFilterState = {
   query: '',
@@ -26,7 +27,7 @@ export const ALL_PROPERTIES_FILTERS: SearchFilterState = {
 
 export const INITIAL_FILTERS: SearchFilterState = {
   ...ALL_PROPERTIES_FILTERS,
-  query: 'Kokapet',
+  query: '',
   city: 'Hyderabad',
 };
 
@@ -74,8 +75,8 @@ export function filterAndSortProperties(
   properties: PropertyRecord[],
   filters: SearchFilterState
 ): PropertyRecord[] {
-  const q = filters.query.trim().toLowerCase();
-  const queryTokens = q.split(/\s+/).filter(Boolean);
+  const rawQuery = filters.query.trim();
+  const queryScoreMap = new Map<string, number>();
   const selectedPaymentPlans: PaymentPlanOption[] = sanitizePaymentPlansList(
     Array.isArray(filters.paymentPlans) && filters.paymentPlans.length > 0
       ? filters.paymentPlans
@@ -85,7 +86,7 @@ export function filterAndSortProperties(
   );
 
   const matched = properties.filter((prop) => {
-    if (queryTokens.length > 0) {
+    if (rawQuery) {
       const haystack = [
         prop.title,
         prop.developer,
@@ -98,13 +99,13 @@ export function filterAndSortProperties(
         ...(prop.bhkOptions || []),
         ...(prop.amenities || []),
         ...(prop.locationHighlights || []).map((h) => `${h.category} ${h.name}`),
-      ]
-        .join(' ')
-        .toLowerCase();
+      ].join(' ');
 
-      if (!queryTokens.every((token) => haystack.includes(token))) {
+      const score = scoreFuzzyQueryAgainstText(rawQuery, haystack);
+      if (score <= 0) {
         return false;
       }
+      queryScoreMap.set(prop.id, score);
     }
 
     if (
@@ -178,7 +179,7 @@ export function filterAndSortProperties(
   return [...matched].sort((a, b) => {
     if (filters.sortBy === 'recommended') {
       const score = (p: PropertyRecord) => {
-        let s = 0;
+        let s = (queryScoreMap.get(p.id) || 0) * 25;
         if (p.possessionStatus === 'New Launch') s += 30;
         else if (p.possessionStatus === 'Ready to Move') s += 20;
         if (p.coverImage) s += 10;
@@ -196,6 +197,12 @@ export function filterAndSortProperties(
     }
     if (filters.sortBy === 'area_desc') {
       return getSanitizedPropertyMetrics(b).maxAreaSqFt - getSanitizedPropertyMetrics(a).maxAreaSqFt;
+    }
+    if (rawQuery) {
+      const scoreDiff = (queryScoreMap.get(b.id) || 0) - (queryScoreMap.get(a.id) || 0);
+      if (Math.abs(scoreDiff) > 0.08) {
+        return scoreDiff;
+      }
     }
     return 0;
   });

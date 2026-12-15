@@ -55,6 +55,13 @@ import {
   sanitizeDisplayMediaTitle,
 } from '../utils/brochureSections';
 import { formatCurrencyExact } from '../utils/costSheetGenerator';
+import {
+  CarpetAreaCalculationResult,
+  collectFloorPlanImagesForConfig,
+  detectDrawingRoomsWithCache,
+  getCachedCarpetAreaResult,
+  resolveEffectiveCarpetAreaSqFt,
+} from '../utils/carpetAreaCalculator';
 import { resolveExactFloorPlanForConfig } from '../utils/floorPlanGrouping';
 import {
   buildProjectWhatsAppUrl,
@@ -80,10 +87,22 @@ import {
   getCanonicalProjectPath,
 } from '../utils/seoMeta';
 import { resolve3DWalkthroughEmbed, resolveVideoEmbed } from '../utils/virtualTourEmbed';
+import {
+  AreaDisplayUnit,
+  generateUnitFloorPlanLayout,
+} from '../utils/floorPlanLayout';
 import { FloorPlanAiAnalysisPanel } from './FloorPlanAiAnalysisPanel';
+import { FloorPlan3DCanvas } from './FloorPlan3DCanvas';
+import {
+  ExactDrawingInteractiveOverlay,
+  FloorPlanShowcaseModal,
+  FloorPlanViewMode,
+} from './FloorPlanShowcaseModal';
+import { buildPropertyUnitInventory } from '../utils/unitInventory';
 import { GroupBuyWidget } from './GroupBuyWidget';
 import { MortgageCalculator } from './MortgageCalculator';
 import { ProjectAiChatbotWidget } from './ProjectAiChatbotWidget';
+import { ResalePropertiesSection } from './ResalePropertiesSection';
 import { VirtualTour360Viewer } from './VirtualTour360Viewer';
 
 interface ProjectMicrositeViewProps {
@@ -210,8 +229,8 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
     [property.city]
   );
   const localitySlug = useMemo(
-    () => slugifyLocality(property.locality || 'Kokapet'),
-    [property.locality]
+    () => slugifyLocality(property.locality || property.city || 'location'),
+    [property.locality, property.city]
   );
   const categorySlug = useMemo(
     () => slugifyEntity(property.propertyType || 'Apartments'),
@@ -270,6 +289,26 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
   const [lightboxZoom, setLightboxZoom] = useState(1);
   const [shareCopied, setShareCopied] = useState(false);
   const [isProjectChatOpen, setIsProjectChatOpen] = useState(false);
+  const [micrositePlanMode, setMicrositePlanMode] =
+    useState<FloorPlanViewMode>('3d');
+  const [micrositeDisplayUnit, setMicrositeDisplayUnit] =
+    useState<AreaDisplayUnit>('sqft');
+  const [micrositeSelectedRoomId, setMicrositeSelectedRoomId] = useState<
+    string | null
+  >(null);
+  const [micrositeHoveredRoomId, setMicrositeHoveredRoomId] = useState<
+    string | null
+  >(null);
+  const [micrositeStudioOpen, setMicrositeStudioOpen] = useState(false);
+  const [micrositeScannedByPlanKey, setMicrositeScannedByPlanKey] = useState<
+    Record<string, CarpetAreaCalculationResult>
+  >({});
+  const [isScanningMicrositeDrawing, setIsScanningMicrositeDrawing] =
+    useState(false);
+  const [micrositeScanError, setMicrositeScanError] = useState<string | null>(
+    null
+  );
+  const micrositeScanAttemptedRef = useRef<Set<string>>(new Set());
 
   // Private viewing inquiry state
   const [visitorName, setVisitorName] = useState(user?.displayName || '');
@@ -438,6 +477,44 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
     return map;
   }, [liveUnits]);
 
+  const resaleInventoryUnits = useMemo(() => {
+    const inv = buildPropertyUnitInventory(property, liveUnits);
+    return inv.units.filter((u) => u.sellerType === 'Resale' && u.status !== 'sold');
+  }, [property, liveUnits]);
+
+  const peerResaleListings = useMemo(() => {
+    if (!allProperties || allProperties.length === 0) return [];
+    const normalizeProjectName = (raw: string) =>
+      raw
+        .toLowerCase()
+        .replace(/\bresale\b/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const baseTitle = normalizeProjectName(property.title || '');
+    const baseDev = (property.developer || '').toLowerCase().trim();
+    const baseLoc = (property.locality || '').toLowerCase().trim();
+
+    return allProperties.filter((p) => {
+      if (p.id === property.id || p.publishStatus === 'draft') return false;
+      const isResale =
+        p.listingType === 'resale' || /\bresale\b/i.test(p.title || '');
+      if (!isResale) return false;
+      const pTitle = normalizeProjectName(p.title || '');
+      const titleMatch =
+        Boolean(baseTitle) &&
+        Boolean(pTitle) &&
+        (pTitle === baseTitle ||
+          (baseTitle.length >= 5 &&
+            (pTitle.includes(baseTitle) || baseTitle.includes(pTitle))));
+      const sameProjectContext =
+        Boolean(baseDev) &&
+        Boolean(baseLoc) &&
+        (p.developer || '').toLowerCase().trim() === baseDev &&
+        (p.locality || '').toLowerCase().trim() === baseLoc;
+      return titleMatch || sameProjectContext;
+    });
+  }, [allProperties, property.id, property.title, property.developer, property.locality]);
+
   const isVilla = property.propertyType === 'Villa';
   const resolvedFloorPlanUrl = useMemo(() => {
     if (!selectedConfig) return null;
@@ -475,6 +552,160 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
         selectedConfig.firstFloorPlanUrl ||
         selectedConfig.secondFloorPlanUrl)
   );
+
+  const micrositePlanKey =
+    selectedConfig && resolvedFloorPlanUrl
+      ? `${selectedConfig.id}::${resolvedFloorPlanUrl}`
+      : '';
+
+  const effectiveSelectedConfig = useMemo(() => {
+    if (!selectedConfig) return selectedConfig;
+    const savedHasBounds = Boolean(
+      selectedConfig.carpetAreaRooms?.some(
+        (r) =>
+          Boolean(r.bounds) &&
+          r.bounds!.xMax > r.bounds!.xMin &&
+          r.bounds!.yMax > r.bounds!.yMin
+      )
+    );
+    if (savedHasBounds) return selectedConfig;
+
+    const cachedScan =
+      (micrositePlanKey ? micrositeScannedByPlanKey[micrositePlanKey] : undefined) ||
+      (resolvedFloorPlanUrl
+        ? getCachedCarpetAreaResult(resolvedFloorPlanUrl, selectedConfig.label)
+        : null);
+
+    if (cachedScan?.rooms?.length) {
+      return {
+        ...selectedConfig,
+        carpetAreaSqFt: cachedScan.carpetAreaSqFt || selectedConfig.carpetAreaSqFt,
+        carpetAreaRooms: cachedScan.rooms,
+        carpetAreaSource: cachedScan.source || selectedConfig.carpetAreaSource,
+      };
+    }
+
+    return selectedConfig;
+  }, [
+    selectedConfig,
+    micrositePlanKey,
+    micrositeScannedByPlanKey,
+    resolvedFloorPlanUrl,
+  ]);
+
+  const micrositeBlueprint = useMemo(() => {
+    if (!effectiveSelectedConfig) return null;
+    return generateUnitFloorPlanLayout(
+      effectiveSelectedConfig,
+      property.propertyType,
+      isVilla ? selectedFloorLevel : undefined
+    );
+  }, [effectiveSelectedConfig, property.propertyType, isVilla, selectedFloorLevel]);
+
+  const micrositeHasBounds = useMemo(
+    () =>
+      Boolean(
+        micrositeBlueprint?.rooms.some(
+          (r) =>
+            Boolean(r.imageBounds) &&
+            r.imageBounds!.xMax > r.imageBounds!.xMin &&
+            r.imageBounds!.yMax > r.imageBounds!.yMin
+        )
+      ),
+    [micrositeBlueprint]
+  );
+
+  const handleScanMicrositeDrawing = async (forceRefresh = false) => {
+    if (
+      !selectedConfig ||
+      !resolvedFloorPlanUrl ||
+      property.propertyType === 'Plot'
+    ) {
+      return;
+    }
+    const cfgUrls = collectFloorPlanImagesForConfig(
+      selectedConfig,
+      floorPlanMedia,
+      property.propertyType
+    );
+    const urls = [
+      resolvedFloorPlanUrl,
+      ...cfgUrls.filter((u) => u !== resolvedFloorPlanUrl),
+    ].slice(0, 4);
+
+    const key = `${selectedConfig.id}::${resolvedFloorPlanUrl}`;
+    setIsScanningMicrositeDrawing(true);
+    setMicrositeScanError(null);
+    try {
+      const result = await detectDrawingRoomsWithCache({
+        imageUrls: urls,
+        unitLabel: selectedConfig.label,
+        bhk: selectedConfig.bhk,
+        superBuiltUpSqFt: selectedConfig.superBuiltUpSqFt,
+        propertyType: property.propertyType,
+        forceRefresh,
+      });
+      setMicrositeScannedByPlanKey((prev) => ({ ...prev, [key]: result }));
+      if (result.rooms?.length) {
+        const nextConfigs = liveFlatConfigs.map((cfg) =>
+          cfg.id === selectedConfig.id
+            ? {
+                ...cfg,
+                carpetAreaSqFt:
+                  result.carpetAreaSqFt > 0
+                    ? result.carpetAreaSqFt
+                    : cfg.carpetAreaSqFt,
+                carpetAreaRooms: result.rooms,
+                carpetAreaSource: result.source,
+              }
+            : cfg
+        );
+        setLiveFlatConfigs(nextConfigs);
+        if (isAdmin && user) {
+          await updatePropertyFlatConfigs(property.id, nextConfigs).catch(
+            () => {}
+          );
+        }
+      }
+    } catch (err) {
+      setMicrositeScanError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to detect room highlights on this drawing.'
+      );
+    } finally {
+      setIsScanningMicrositeDrawing(false);
+    }
+  };
+
+  useEffect(() => {
+    setMicrositeSelectedRoomId(null);
+    setMicrositeHoveredRoomId(null);
+    setMicrositeScanError(null);
+    if (micrositePlanMode === 'brochure' && !resolvedFloorPlanUrl) {
+      setMicrositePlanMode('3d');
+    }
+  }, [selectedConfig?.id, selectedFloorLevel, micrositePlanMode, resolvedFloorPlanUrl]);
+
+  useEffect(() => {
+    if (
+      !resolvedFloorPlanUrl ||
+      !selectedConfig ||
+      property.propertyType === 'Plot' ||
+      micrositeHasBounds
+    ) {
+      return;
+    }
+    const key = `${selectedConfig.id}::${resolvedFloorPlanUrl}`;
+    if (micrositeScanAttemptedRef.current.has(key)) return;
+    micrositeScanAttemptedRef.current.add(key);
+    void handleScanMicrositeDrawing(false);
+  }, [
+    resolvedFloorPlanUrl,
+    selectedConfig?.id,
+    property.propertyType,
+    micrositeHasBounds,
+  ]);
 
   const areaRangeDisplay = useMemo(() => {
     if (property.propertyType === 'Plot') {
@@ -1127,9 +1358,18 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
                           {cfg.plotSizeSqYards
                             ? `${cfg.plotSizeSqYards} Sq.Yds`
                             : `${cfg.superBuiltUpSqFt.toLocaleString('en-IN')} sq.ft. SBA`}
-                          {cfg.carpetAreaSqFt > 0
-                            ? ` · ${cfg.carpetAreaSqFt.toLocaleString('en-IN')} sq.ft. Carpet`
-                            : ''}
+                          {(() => {
+                            const effCarpet = resolveEffectiveCarpetAreaSqFt({
+                              carpetAreaSqFt: cfg.carpetAreaSqFt,
+                              carpetAreaRooms: cfg.carpetAreaRooms,
+                              superBuiltUpSqFt: cfg.superBuiltUpSqFt,
+                              plotSizeSqYards: cfg.plotSizeSqYards,
+                              propertyType: property.propertyType,
+                            });
+                            return effCarpet > 0
+                              ? ` · ${effCarpet.toLocaleString('en-IN')} sq.ft. Carpet`
+                              : '';
+                          })()}
                         </span>
                         {unitStats && unitStats.total > 0 && (
                           <span className="font-mono-nums font-medium">
@@ -1186,52 +1426,102 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
                     )}
                   </div>
 
-                  <div className="relative aspect-[16/10] bg-white/95 flex items-center justify-center p-4">
-                    {resolvedFloorPlanUrl ? (
-                      <>
-                        <img
-                          src={resolvedFloorPlanUrl}
-                          alt={buildDescriptivePropertyImageAlt(
-                            property,
-                            `${selectedConfig.label} floor plan`
-                          )}
-                          loading="lazy"
-                          decoding="async"
-                          referrerPolicy="no-referrer"
-                          onClick={() =>
-                            handleOpenLightbox(
-                              [
-                                {
-                                  url: resolvedFloorPlanUrl,
-                                  title: `${selectedConfig.label} Floor Plan`,
-                                  subtitle: `${selectedConfig.bhk} · ${selectedConfig.superBuiltUpSqFt.toLocaleString('en-IN')} sq.ft.`,
-                                },
-                              ],
-                              0
-                            )
-                          }
-                          className="max-h-full max-w-full object-contain cursor-zoom-in"
-                        />
+                  <div className={`px-5 py-2.5 border-b ${palette.border} flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 text-slate-900`}>
+                    <div className="inline-flex items-center p-0.5 bg-slate-200/80 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setMicrositePlanMode('3d')}
+                        className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
+                          micrositePlanMode === '3d'
+                            ? 'bg-[#0071BC] text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-950'
+                        }`}
+                      >
+                        3D Plan
+                      </button>
+                      {resolvedFloorPlanUrl && (
                         <button
                           type="button"
-                          onClick={() =>
-                            handleOpenLightbox(
-                              [
-                                {
-                                  url: resolvedFloorPlanUrl,
-                                  title: `${selectedConfig.label} Floor Plan`,
-                                  subtitle: `${selectedConfig.bhk} · ${selectedConfig.superBuiltUpSqFt.toLocaleString('en-IN')} sq.ft.`,
-                                },
-                              ],
-                              0
-                            )
-                          }
-                          className="absolute bottom-3 right-3 h-9 px-3 rounded-lg bg-slate-950/80 text-white text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-950"
+                          onClick={() => setMicrositePlanMode('brochure')}
+                          className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors ${
+                            micrositePlanMode === 'brochure'
+                              ? 'bg-[#0071BC] text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-950'
+                          }`}
                         >
-                          <ZoomIn className="w-3.5 h-3.5" />
-                          Inspect Blueprint
+                          Exact Drawing
                         </button>
-                      </>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setMicrositeStudioOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                      Open 3D Room Studio
+                    </button>
+                  </div>
+
+                  <div className="relative h-[380px] sm:h-[420px] bg-white flex items-center justify-center">
+                    {isScanningMicrositeDrawing && micrositePlanMode === '3d' && (
+                      <div className="pointer-events-none absolute top-2.5 left-3 z-20 inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-xs">
+                        <Loader2 className="w-3 h-3 animate-spin text-[#0071BC]" />
+                        Syncing 3D plan to exact drawing...
+                      </div>
+                    )}
+                    {micrositePlanMode === 'brochure' && resolvedFloorPlanUrl && micrositeBlueprint ? (
+                      <ExactDrawingInteractiveOverlay
+                        imageUrl={resolvedFloorPlanUrl}
+                        alt={buildDescriptivePropertyImageAlt(
+                          property,
+                          `${selectedConfig.label} floor plan`
+                        )}
+                        rooms={micrositeBlueprint.rooms}
+                        displayUnit={micrositeDisplayUnit}
+                        selectedRoomId={micrositeSelectedRoomId}
+                        hoveredRoomId={micrositeHoveredRoomId}
+                        onSelectRoom={setMicrositeSelectedRoomId}
+                        onHoverRoom={setMicrositeHoveredRoomId}
+                        isScanning={isScanningMicrositeDrawing}
+                        scanError={micrositeScanError}
+                        onScanDrawing={
+                          property.propertyType !== 'Plot'
+                            ? () => void handleScanMicrositeDrawing(true)
+                            : undefined
+                        }
+                        imgMaxHeightClass="max-h-[348px] sm:max-h-[388px]"
+                        onImageClickFallback={() =>
+                          handleOpenLightbox(
+                            [
+                              {
+                                url: resolvedFloorPlanUrl,
+                                title: `${selectedConfig.label} Floor Plan`,
+                                subtitle: `${selectedConfig.bhk} · ${selectedConfig.superBuiltUpSqFt.toLocaleString('en-IN')} sq.ft.`,
+                              },
+                            ],
+                            0
+                          )
+                        }
+                      />
+                    ) : micrositeBlueprint ? (
+                      <FloorPlan3DCanvas
+                        blueprint={micrositeBlueprint}
+                        viewMode="3d"
+                        displayUnit={micrositeDisplayUnit}
+                        selectedRoomId={micrositeSelectedRoomId}
+                        hoveredRoomId={micrositeHoveredRoomId}
+                        onSelectRoom={setMicrositeSelectedRoomId}
+                        onHoverRoom={setMicrositeHoveredRoomId}
+                        isPlot={property.propertyType === 'Plot'}
+                        facingLabel={selectedConfig.facing}
+                        onWebglFallback={
+                          resolvedFloorPlanUrl
+                            ? () => setMicrositePlanMode('brochure')
+                            : undefined
+                        }
+                      />
                     ) : (
                       <div className="text-center text-slate-500 p-6">
                         <Layers className="w-8 h-8 mx-auto mb-2 opacity-60" />
@@ -1260,9 +1550,20 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
                         Carpet Area
                       </p>
                       <p className="font-mono-nums text-sm font-semibold mt-0.5">
-                        {selectedConfig.carpetAreaSqFt > 0
-                          ? `${selectedConfig.carpetAreaSqFt.toLocaleString('en-IN')} sq.ft.`
-                          : '—'}
+                        {(() => {
+                          const effCarpet =
+                            micrositeBlueprint?.carpetAreaSqFt ||
+                            resolveEffectiveCarpetAreaSqFt({
+                              carpetAreaSqFt: effectiveSelectedConfig?.carpetAreaSqFt,
+                              carpetAreaRooms: effectiveSelectedConfig?.carpetAreaRooms,
+                              superBuiltUpSqFt: selectedConfig.superBuiltUpSqFt,
+                              plotSizeSqYards: selectedConfig.plotSizeSqYards,
+                              propertyType: property.propertyType,
+                            });
+                          return effCarpet > 0
+                            ? `${effCarpet.toLocaleString('en-IN')} sq.ft.`
+                            : '—';
+                        })()}
                       </p>
                     </div>
                     <div>
@@ -1287,6 +1588,28 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
                     </div>
                   </div>
                 </div>
+              )}
+
+              {selectedConfig && micrositeBlueprint && (
+                <FloorPlanShowcaseModal
+                  open={micrositeStudioOpen}
+                  onClose={() => setMicrositeStudioOpen(false)}
+                  bhkLabel={selectedConfig.bhk || selectedConfig.label}
+                  titleLabel={selectedConfig.label}
+                  facingLabel={selectedConfig.facing}
+                  blueprint={micrositeBlueprint}
+                  matchingFloorPlanImage={resolvedFloorPlanUrl}
+                  initialViewMode={micrositePlanMode}
+                  initialDisplayUnit={micrositeDisplayUnit}
+                  isPlot={property.propertyType === 'Plot'}
+                  isScanningDrawing={isScanningMicrositeDrawing}
+                  drawingScanError={micrositeScanError}
+                  onScanDrawing={
+                    property.propertyType !== 'Plot'
+                      ? () => void handleScanMicrositeDrawing(true)
+                      : undefined
+                  }
+                />
               )}
             </div>
 
@@ -1317,6 +1640,44 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
                 }}
               />
             )}
+          </div>
+        </section>
+      )}
+
+      {(resaleInventoryUnits.length > 0 || peerResaleListings.length > 0) && (
+        <section
+          aria-label={`Resale Properties in ${property.title}`}
+          className={`py-12 sm:py-16 border-b ${palette.border} ${palette.pageBg}`}
+        >
+          <div className="max-w-[1400px] mx-auto px-5 sm:px-8">
+            <ResalePropertiesSection
+              property={property}
+              resaleUnits={resaleInventoryUnits}
+              peerResaleListings={peerResaleListings}
+              propertyMedia={visibleMedia}
+              isDarkTheme={palette.isDark}
+              onCallUnit={(unit) => {
+                setPreferredConfig(unit.configLabel || unit.bhk || preferredConfig);
+                setVisitorNotes(
+                  `Interested in Resale unit ${unit.unitNumber} (${unit.blockName}, ${unit.bhk}, ${unit.priceFormatted}).`
+                );
+                scrollToSection('viewing');
+              }}
+              onSelectUnit={(unit) => {
+                if (unit.configId) setSelectedConfigId(unit.configId);
+                setPreferredConfig(unit.configLabel || unit.bhk || preferredConfig);
+                setVisitorNotes(
+                  `Inspecting Resale unit ${unit.unitNumber} (${unit.blockName}, ${unit.bhk}, ${unit.priceFormatted}).`
+                );
+                scrollToSection('viewing');
+              }}
+              onViewUnitFloorPlan={(unit) => {
+                if (unit.configId) setSelectedConfigId(unit.configId);
+                scrollToSection('residences');
+              }}
+              onSelectPeerProperty={onSelectPeerProperty}
+              onCallPeerProperty={onSelectPeerProperty}
+            />
           </div>
         </section>
       )}
@@ -1767,9 +2128,9 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 shadow-[inset_0_0_90px_rgba(15,23,42,0.22)] z-[1]"
               />
-              <div className="pointer-events-none absolute top-3 right-3 z-10 px-3 py-1.5 rounded-full bg-slate-950/85 backdrop-blur-sm text-white text-[11px] font-medium shadow-md border border-slate-800 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
-                <span>Property Spotlight · Surroundings Subdued</span>
+              <div className="pointer-events-none absolute top-2.5 right-2.5 z-10 px-2.5 py-1 rounded-full bg-slate-950/80 backdrop-blur-sm text-white text-[10px] font-medium shadow-sm border border-slate-800 flex items-center gap-1">
+                <Sparkles className="w-3 h-3 text-amber-300 fill-amber-300" />
+                <span>Spotlight</span>
               </div>
               {apiKey ? (
                 <GoogleMapView
@@ -1778,6 +2139,7 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
                   mapId="SIRINAVA_MICROSITE_MAP"
                   colorScheme={palette.isDark ? 'DARK' : 'LIGHT'}
                   gestureHandling="cooperative"
+                  clickableIcons={false}
                   className="w-full h-full"
                 >
                   <AdvancedMarker
@@ -1788,25 +2150,25 @@ export const ProjectMicrositeView: React.FC<ProjectMicrositeViewProps> = ({
                       {/* Radiant pulsing beacon wave halo */}
                       <div
                         aria-hidden="true"
-                        className={`pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-16 h-16 rounded-full property-beacon-wave-active ${
-                          palette.isDark ? 'bg-amber-400/40 ring-2 ring-amber-400' : 'bg-teal-500/40 ring-2 ring-teal-400'
+                        className={`pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full property-beacon-wave-active ${
+                          palette.isDark ? 'bg-amber-400/35 ring-1 ring-amber-400' : 'bg-teal-500/35 ring-1 ring-teal-400'
                         }`}
                       />
                       {/* High-contrast luxury beacon pin */}
-                      <div className="relative px-3 py-1.5 rounded-full bg-slate-950 text-white border-2 border-amber-400 ring-4 ring-amber-400/40 shadow-[0_12px_28px_rgba(15,23,42,0.7)] flex items-center gap-2 whitespace-nowrap">
-                        <Building2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <div className="relative px-2.5 py-1 rounded-full bg-slate-950 text-white border-[1.5px] border-amber-400 ring-2 ring-amber-400/40 shadow-[0_8px_20px_rgba(15,23,42,0.6)] flex items-center gap-1.5 whitespace-nowrap">
+                        <Building2 className="w-3 h-3 text-amber-300 shrink-0" />
                         <div className="flex flex-col text-left">
-                          <span className="font-semibold text-xs text-white leading-tight">
+                          <span className="font-semibold text-[11px] text-white leading-tight">
                             {property.title}
                           </span>
-                          <span className="text-[10px] text-amber-300 font-mono-nums leading-tight">
+                          <span className="text-[9.5px] text-amber-300 font-mono-nums leading-tight">
                             {property.locality} · {property.priceDisplay}
                           </span>
                         </div>
                       </div>
                       <div
                         aria-hidden="true"
-                        className="w-2.5 h-2.5 rotate-45 -mt-1.5 bg-slate-950 border-r-2 border-b-2 border-amber-400"
+                        className="w-2 h-2 rotate-45 -mt-1 bg-slate-950 border-r-[1.5px] border-b-[1.5px] border-amber-400"
                       />
                     </div>
                   </AdvancedMarker>

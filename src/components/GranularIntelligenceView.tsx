@@ -189,7 +189,7 @@ export const GranularIntelligenceView: React.FC<GranularIntelligenceViewProps> =
   onNavigateToAdmin,
 }) => {
   const [selectedCity, setSelectedCity] = useState('Hyderabad');
-  const [selectedLocality, setSelectedLocality] = useState('Kokapet');
+  const [selectedLocality, setSelectedLocality] = useState('all');
   const [selectedType, setSelectedType] = useState('all');
   const [selectedPossession, setSelectedPossession] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -214,12 +214,6 @@ export const GranularIntelligenceView: React.FC<GranularIntelligenceViewProps> =
 
   const availableLocalities = useMemo(() => {
     const locMap = new Map<string, string>();
-    if (
-      selectedCity === 'all' ||
-      selectedCity.trim().toLowerCase() === 'hyderabad'
-    ) {
-      locMap.set('kokapet', 'Kokapet');
-    }
     properties.forEach((p) => {
       if (
         selectedCity !== 'all' &&
@@ -232,11 +226,7 @@ export const GranularIntelligenceView: React.FC<GranularIntelligenceViewProps> =
         locMap.set(trimmed.toLowerCase(), trimmed);
       }
     });
-    return Array.from(locMap.values()).sort((a, b) => {
-      if (a.toLowerCase() === 'kokapet') return -1;
-      if (b.toLowerCase() === 'kokapet') return 1;
-      return a.localeCompare(b);
-    });
+    return Array.from(locMap.values()).sort((a, b) => a.localeCompare(b));
   }, [properties, selectedCity]);
 
   const availableTypes = useMemo(() => {
@@ -432,6 +422,10 @@ export const GranularIntelligenceView: React.FC<GranularIntelligenceViewProps> =
               <input
                 type="text"
                 value={searchQuery}
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
+                autoComplete="off"
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search project, RERA ID, builder..."
                 className="w-full sm:w-64 h-9 pl-8 pr-3 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"

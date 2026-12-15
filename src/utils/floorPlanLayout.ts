@@ -1,8 +1,10 @@
 import {
   CarpetAreaRoom,
   FlatConfig,
+  NormalizedLayoutBox,
   PropertyType,
 } from '../types/property';
+import { resolveEffectiveCarpetAreaSqFt } from './carpetAreaCalculator';
 
 export type RoomCategory =
   | 'living'
@@ -42,6 +44,8 @@ export interface BlueprintRoom {
   doorSide: WallSide;
   windowSide: WallSide;
   fixtureType: FixtureType;
+  imageBounds?: NormalizedLayoutBox;
+  isMainEntrance?: boolean;
 }
 
 export interface BlueprintLayoutResult {
@@ -52,8 +56,10 @@ export interface BlueprintLayoutResult {
   carpetAreaSqFt: number;
   superBuiltUpSqFt: number;
   balconyAreaSqFt: number;
+  utilityAreaSqFt: number;
   wallAndCommonAreaSqFt: number;
   dataSource: 'measured_floor_plan' | 'unit_spec_parametric';
+  isExactFromDrawing?: boolean;
   facingAngleDeg: number;
   scaleLabel: string;
   floorLevelLabel?: string;
@@ -124,7 +130,53 @@ function classifyRoom(name: string): {
   return { category: 'living', fixtureType: 'none' };
 }
 
-function parseDimensionPair(raw: string): { wFt: number; hFt: number } | null {
+export type AreaDisplayUnit = 'sqft' | 'sqm';
+
+export function formatAreaByUnit(areaSqFt: number, unit: AreaDisplayUnit): string {
+  const safe = Math.max(0, Number(areaSqFt) || 0);
+  if (unit === 'sqm') {
+    const sqm = safe * 0.092903;
+    return `${sqm.toFixed(2)} Sq.M`;
+  }
+  return `${Math.round(safe).toLocaleString()} Sq.Ft`;
+}
+
+export function formatFeetInchesSpaced(feetDecimal: number): string {
+  const safe = Math.max(2, feetDecimal);
+  const wholeFeet = Math.floor(safe);
+  let inches = Math.round((safe - wholeFeet) * 12);
+  let finalFeet = wholeFeet;
+  if (inches >= 12) {
+    finalFeet += 1;
+    inches = 0;
+  }
+  return `${finalFeet}' ${inches}"`;
+}
+
+export function formatDimensionsByUnit(
+  dimensionsLabel: string,
+  areaSqFt: number,
+  unit: AreaDisplayUnit
+): string {
+  const parsed = parseDimensionPair(dimensionsLabel);
+  if (parsed) {
+    if (unit === 'sqm') {
+      const wM = (parsed.wFt * 0.3048).toFixed(2);
+      const hM = (parsed.hFt * 0.3048).toFixed(2);
+      return `${wM}m X ${hM}m`;
+    }
+    return `${formatFeetInchesSpaced(parsed.wFt)} X ${formatFeetInchesSpaced(parsed.hFt)}`;
+  }
+  const safeArea = Math.max(16, areaSqFt || 100);
+  const wFt = Math.sqrt(safeArea * 1.15);
+  const hFt = safeArea / wFt;
+  if (unit === 'sqm') {
+    return `${(wFt * 0.3048).toFixed(2)}m X ${(hFt * 0.3048).toFixed(2)}m`;
+  }
+  return `${formatFeetInchesSpaced(wFt)} X ${formatFeetInchesSpaced(hFt)}`;
+}
+
+export function parseDimensionPair(raw: string): { wFt: number; hFt: number } | null {
   if (!raw) return null;
   const cleaned = raw
     .replace(/×/g, 'x')
@@ -178,6 +230,10 @@ interface RawSpecRoom {
   areaSqFt: number;
   dimensionsLabel: string;
   aspectRatio: number;
+  imageBounds?: NormalizedLayoutBox;
+  doorSide?: WallSide;
+  windowSide?: WallSide;
+  isMainEntrance?: boolean;
 }
 
 /**
@@ -224,6 +280,7 @@ function packRoomsIntoRect(
         doorSide,
         windowSide,
         fixtureType: r.fixtureType,
+        ...(r.imageBounds ? { imageBounds: r.imageBounds } : {}),
       },
     ];
   }
@@ -293,13 +350,324 @@ function makeRoomDims(areaSqFt: number, aspect = 1.2): string {
   return `${formatFeetInches(w)} × ${formatFeetInches(h)}`;
 }
 
+function hasValidBounds(b?: NormalizedLayoutBox): b is NormalizedLayoutBox {
+  return Boolean(
+    b &&
+      Number.isFinite(b.xMin) &&
+      Number.isFinite(b.yMin) &&
+      Number.isFinite(b.xMax) &&
+      Number.isFinite(b.yMax) &&
+      b.xMax > b.xMin + 8 &&
+      b.yMax > b.yMin + 8
+  );
+}
+
+/**
+ * Snap nearly-aligned edge coordinates (within thresholdPx) onto shared architectural wall lines
+ * so adjacent rooms extracted from vision bounds lock edge-to-edge cleanly.
+ */
+function snapAxisCoordinates(values: number[], thresholdPx = 16): Map<number, number> {
+  const unique = Array.from(new Set(values)).sort((a, b) => a - b);
+  const mapping = new Map<number, number>();
+  if (unique.length === 0) return mapping;
+
+  let cluster: number[] = [unique[0]];
+  const flushCluster = () => {
+    const avg = Math.round(cluster.reduce((s, v) => s + v, 0) / cluster.length);
+    for (const v of cluster) {
+      mapping.set(v, avg);
+    }
+  };
+
+  for (let i = 1; i < unique.length; i++) {
+    if (unique[i] - cluster[cluster.length - 1] <= thresholdPx) {
+      cluster.push(unique[i]);
+    } else {
+      flushCluster();
+      cluster = [unique[i]];
+    }
+  }
+  flushCluster();
+  return mapping;
+}
+
+function buildExactBoundedLayout(
+  specRooms: RawSpecRoom[],
+  canvasWidth: number,
+  canvasHeight: number
+): {
+  outerFrame: { x: number; y: number; width: number; height: number };
+  rooms: BlueprintRoom[];
+} {
+  const bounded = specRooms.filter((r) => hasValidBounds(r.imageBounds));
+  const unbounded = specRooms.filter((r) => !hasValidBounds(r.imageBounds));
+
+  let uXMin = Infinity;
+  let uYMin = Infinity;
+  let uXMax = -Infinity;
+  let uYMax = -Infinity;
+  for (const r of bounded) {
+    const b = r.imageBounds!;
+    if (b.xMin < uXMin) uXMin = b.xMin;
+    if (b.yMin < uYMin) uYMin = b.yMin;
+    if (b.xMax > uXMax) uXMax = b.xMax;
+    if (b.yMax > uYMax) uYMax = b.yMax;
+  }
+
+  const uW = Math.max(40, uXMax - uXMin);
+  const uH = Math.max(40, uYMax - uYMin);
+
+  const maxDrawW = canvasWidth - 128; // 672
+  const maxDrawH = canvasHeight - 112; // 408
+  const reserveRightW = unbounded.length > 0 ? 116 : 0;
+  const fitScale = Math.min((maxDrawW - reserveRightW) / uW, maxDrawH / uH);
+
+  const drawW = Math.round(uW * fitScale);
+  const drawH = Math.round(uH * fitScale);
+  const offsetX = Math.round((canvasWidth - (drawW + reserveRightW)) / 2);
+  const offsetY = Math.round((canvasHeight - drawH) / 2);
+
+  interface RectRoom {
+    spec: RawSpecRoom;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  }
+
+  const rects: RectRoom[] = bounded.map((r) => {
+    const b = r.imageBounds!;
+    const x1 = Math.round(offsetX + (b.xMin - uXMin) * fitScale);
+    const y1 = Math.round(offsetY + (b.yMin - uYMin) * fitScale);
+    const x2 = Math.max(x1 + 26, Math.round(offsetX + (b.xMax - uXMin) * fitScale));
+    const y2 = Math.max(y1 + 24, Math.round(offsetY + (b.yMax - uYMin) * fitScale));
+    return { spec: r, x1, y1, x2, y2 };
+  });
+
+  // Snap shared wall coordinates cleanly along X and Y
+  const snapX = snapAxisCoordinates(
+    rects.flatMap((r) => [r.x1, r.x2]),
+    16
+  );
+  const snapY = snapAxisCoordinates(
+    rects.flatMap((r) => [r.y1, r.y2]),
+    16
+  );
+  for (const r of rects) {
+    const nx1 = snapX.get(r.x1) ?? r.x1;
+    const nx2 = snapX.get(r.x2) ?? r.x2;
+    const ny1 = snapY.get(r.y1) ?? r.y1;
+    const ny2 = snapY.get(r.y2) ?? r.y2;
+    r.x1 = nx1;
+    r.x2 = Math.max(nx1 + 26, nx2);
+    r.y1 = ny1;
+    r.y2 = Math.max(ny1 + 24, ny2);
+  }
+
+  // Gently resolve partial wall overlaps between neighboring rooms without shrinking rooms below minimum
+  for (let i = 0; i < rects.length; i++) {
+    for (let j = i + 1; j < rects.length; j++) {
+      const a = rects[i];
+      const b = rects[j];
+      const ox = Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1);
+      const oy = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
+      if (ox <= 3 || oy <= 3) continue;
+      const areaA = (a.x2 - a.x1) * (a.y2 - a.y1);
+      const areaB = (b.x2 - b.x1) * (b.y2 - b.y1);
+      if (ox * oy > Math.min(areaA, areaB) * 0.65) continue;
+
+      if (ox <= oy) {
+        const acx = (a.x1 + a.x2) / 2;
+        const bcx = (b.x1 + b.x2) / 2;
+        if (acx <= bcx) {
+          const mid = Math.round((a.x2 + b.x1) / 2);
+          if (mid - a.x1 >= 26 && b.x2 - mid >= 26) {
+            a.x2 = mid;
+            b.x1 = mid;
+          }
+        } else {
+          const mid = Math.round((b.x2 + a.x1) / 2);
+          if (mid - b.x1 >= 26 && a.x2 - mid >= 26) {
+            b.x2 = mid;
+            a.x1 = mid;
+          }
+        }
+      } else {
+        const acy = (a.y1 + a.y2) / 2;
+        const bcy = (b.y1 + b.y2) / 2;
+        if (acy <= bcy) {
+          const mid = Math.round((a.y2 + b.y1) / 2);
+          if (mid - a.y1 >= 24 && b.y2 - mid >= 24) {
+            a.y2 = mid;
+            b.y1 = mid;
+          }
+        } else {
+          const mid = Math.round((b.y2 + a.y1) / 2);
+          if (mid - b.y1 >= 24 && a.y2 - mid >= 24) {
+            b.y2 = mid;
+            a.y1 = mid;
+          }
+        }
+      }
+    }
+  }
+
+  // Place any rare unbounded rooms neatly in a side column so nothing overlaps
+  if (unbounded.length > 0) {
+    const extraX = offsetX + drawW;
+    const eachH = Math.max(30, Math.floor(drawH / unbounded.length));
+    unbounded.forEach((spec, idx) => {
+      const y1 = offsetY + idx * eachH;
+      const y2 = idx === unbounded.length - 1 ? offsetY + drawH : y1 + eachH;
+      rects.push({
+        spec,
+        x1: extraX,
+        y1,
+        x2: extraX + reserveRightW,
+        y2,
+      });
+    });
+  }
+
+  const finalMinX = Math.min(...rects.map((r) => r.x1));
+  const finalMinY = Math.min(...rects.map((r) => r.y1));
+  const finalMaxX = Math.max(...rects.map((r) => r.x2));
+  const finalMaxY = Math.max(...rects.map((r) => r.y2));
+
+  const outerFrame = {
+    x: finalMinX,
+    y: finalMinY,
+    width: Math.max(60, finalMaxX - finalMinX),
+    height: Math.max(60, finalMaxY - finalMinY),
+  };
+
+  // Compute adjacency & infer doorSide / windowSide whenever explicit side wasn't supplied
+  const edgeTouchTol = 12;
+  const overlapLen = (a1: number, a2: number, b1: number, b2: number) =>
+    Math.max(0, Math.min(a2, b2) - Math.max(a1, b1));
+
+  const rooms: BlueprintRoom[] = rects.map((r, idx) => {
+    const rw = r.x2 - r.x1;
+    const rh = r.y2 - r.y1;
+
+    const sideStats: Record<
+      'top' | 'bottom' | 'left' | 'right',
+      { sharedRatio: number; touchesSocial: boolean; touchesNeighbor: boolean; len: number }
+    > = {
+      top: { sharedRatio: 0, touchesSocial: false, touchesNeighbor: false, len: rw },
+      bottom: { sharedRatio: 0, touchesSocial: false, touchesNeighbor: false, len: rw },
+      left: { sharedRatio: 0, touchesSocial: false, touchesNeighbor: false, len: rh },
+      right: { sharedRatio: 0, touchesSocial: false, touchesNeighbor: false, len: rh },
+    };
+
+    rects.forEach((other, oIdx) => {
+      if (oIdx === idx) return;
+      const isSocial =
+        other.spec.category === 'living' || other.spec.category === 'circulation';
+
+      if (Math.abs(r.y1 - other.y2) <= edgeTouchTol) {
+        const ov = overlapLen(r.x1, r.x2, other.x1, other.x2);
+        if (ov > 10) {
+          sideStats.top.sharedRatio = Math.min(1, sideStats.top.sharedRatio + ov / rw);
+          sideStats.top.touchesNeighbor = true;
+          if (isSocial) sideStats.top.touchesSocial = true;
+        }
+      }
+      if (Math.abs(r.y2 - other.y1) <= edgeTouchTol) {
+        const ov = overlapLen(r.x1, r.x2, other.x1, other.x2);
+        if (ov > 10) {
+          sideStats.bottom.sharedRatio = Math.min(1, sideStats.bottom.sharedRatio + ov / rw);
+          sideStats.bottom.touchesNeighbor = true;
+          if (isSocial) sideStats.bottom.touchesSocial = true;
+        }
+      }
+      if (Math.abs(r.x1 - other.x2) <= edgeTouchTol) {
+        const ov = overlapLen(r.y1, r.y2, other.y1, other.y2);
+        if (ov > 10) {
+          sideStats.left.sharedRatio = Math.min(1, sideStats.left.sharedRatio + ov / rh);
+          sideStats.left.touchesNeighbor = true;
+          if (isSocial) sideStats.left.touchesSocial = true;
+        }
+      }
+      if (Math.abs(r.x2 - other.x1) <= edgeTouchTol) {
+        const ov = overlapLen(r.y1, r.y2, other.y1, other.y2);
+        if (ov > 10) {
+          sideStats.right.sharedRatio = Math.min(1, sideStats.right.sharedRatio + ov / rh);
+          sideStats.right.touchesNeighbor = true;
+          if (isSocial) sideStats.right.touchesSocial = true;
+        }
+      }
+    });
+
+    const sidesOrder: Array<'top' | 'bottom' | 'left' | 'right'> = [
+      'top',
+      'right',
+      'bottom',
+      'left',
+    ];
+
+    let windowSide: WallSide = r.spec.windowSide || 'none';
+    if (!r.spec.windowSide) {
+      const exposedSides = sidesOrder
+        .filter((s) => sideStats[s].sharedRatio < 0.3)
+        .sort((a, b) => sideStats[b].len - sideStats[a].len);
+      if (r.spec.category === 'balcony' && exposedSides.length > 0) {
+        windowSide = exposedSides[0];
+      } else if (
+        r.spec.category !== 'circulation' &&
+        !r.spec.isMainEntrance &&
+        exposedSides.length > 0
+      ) {
+        windowSide = exposedSides[0];
+      }
+    }
+
+    let doorSide: WallSide = r.spec.doorSide || 'none';
+    if (!r.spec.doorSide) {
+      if (r.spec.fixtureType === 'foyer' || r.spec.isMainEntrance) {
+        const exposed = sidesOrder.find((s) => sideStats[s].sharedRatio < 0.3);
+        doorSide = exposed || 'top';
+      } else {
+        const socialTouch = sidesOrder.find(
+          (s) => sideStats[s].touchesSocial && s !== windowSide
+        );
+        const anyTouch = sidesOrder.find(
+          (s) => sideStats[s].touchesNeighbor && s !== windowSide
+        );
+        doorSide = socialTouch || anyTouch || (windowSide === 'top' ? 'bottom' : 'top');
+      }
+    }
+
+    return {
+      id: r.spec.id,
+      name: r.spec.name,
+      category: r.spec.category,
+      x: r.x1,
+      y: r.y1,
+      width: rw,
+      height: rh,
+      areaSqFt: r.spec.areaSqFt,
+      dimensionsLabel: r.spec.dimensionsLabel,
+      doorSide,
+      windowSide,
+      fixtureType: r.spec.fixtureType,
+      ...(r.spec.imageBounds ? { imageBounds: r.spec.imageBounds } : {}),
+      ...(r.spec.isMainEntrance || r.spec.fixtureType === 'foyer'
+        ? { isMainEntrance: true }
+        : {}),
+    };
+  });
+
+  return { outerFrame, rooms };
+}
+
 function buildMeasuredLayout(
   cfg: FlatConfig,
   measuredRooms: CarpetAreaRoom[]
 ): BlueprintLayoutResult {
   const canvasWidth = 800;
   const canvasHeight = 520;
-  const outerFrame = { x: 64, y: 56, width: 672, height: 408 };
+  const defaultOuterFrame = { x: 64, y: 56, width: 672, height: 408 };
 
   const orderWeight: Record<RoomCategory, number> = {
     circulation: 1,
@@ -327,34 +695,70 @@ function buildMeasuredLayout(
         areaSqFt: Math.round(r.areaSqFt),
         dimensionsLabel: r.dimensions || makeRoomDims(r.areaSqFt, aspect),
         aspectRatio: aspect,
+        ...(r.bounds ? { imageBounds: r.bounds } : {}),
+        ...(r.doorSide ? { doorSide: r.doorSide } : {}),
+        ...(r.windowSide ? { windowSide: r.windowSide } : {}),
+        ...(r.isMainEntrance ? { isMainEntrance: true } : {}),
       };
-    })
-    .sort((a, b) => orderWeight[a.category] - orderWeight[b.category]);
+    });
+
+  const balconyTotal = specRooms
+    .filter((r) => r.category === 'balcony')
+    .reduce((s, r) => s + r.areaSqFt, 0);
+  const utilityTotal = specRooms
+    .filter((r) => r.category === 'utility')
+    .reduce((s, r) => s + r.areaSqFt, 0);
+  const carpetArea = resolveEffectiveCarpetAreaSqFt({
+    carpetAreaSqFt: cfg.carpetAreaSqFt,
+    carpetAreaRooms: measuredRooms,
+    superBuiltUpSqFt: cfg.superBuiltUpSqFt,
+  });
+  const sbuArea = Math.max(carpetArea, Math.round(cfg.superBuiltUpSqFt || carpetArea));
+
+  const boundedCount = specRooms.filter((r) => hasValidBounds(r.imageBounds)).length;
+  const useExactBounds =
+    boundedCount >= 2 && boundedCount >= Math.ceil(specRooms.length * 0.5);
+
+  if (useExactBounds) {
+    const exact = buildExactBoundedLayout(specRooms, canvasWidth, canvasHeight);
+    return {
+      canvasWidth,
+      canvasHeight,
+      outerFrame: exact.outerFrame,
+      rooms: exact.rooms,
+      carpetAreaSqFt: carpetArea,
+      superBuiltUpSqFt: sbuArea,
+      balconyAreaSqFt: balconyTotal,
+      utilityAreaSqFt: utilityTotal,
+      wallAndCommonAreaSqFt: Math.max(0, sbuArea - carpetArea),
+      dataSource: 'measured_floor_plan',
+      isExactFromDrawing: true,
+      facingAngleDeg: getFacingAngleDeg(cfg.facing),
+      scaleLabel: `${cfg.label} · Synced to Exact Drawing`,
+    };
+  }
+
+  const sortedRooms = [...specRooms].sort(
+    (a, b) => orderWeight[a.category] - orderWeight[b.category]
+  );
 
   // Separate explicit balconies onto exterior edge strip if present
-  const balconyRooms = specRooms.filter((r) => r.category === 'balcony');
-  const interiorRooms = specRooms.filter((r) => r.category !== 'balcony');
-
-  const balconyTotal = balconyRooms.reduce((s, r) => s + r.areaSqFt, 0);
-  const carpetArea =
-    cfg.carpetAreaSqFt > 0
-      ? Math.round(cfg.carpetAreaSqFt)
-      : interiorRooms.reduce((s, r) => s + r.areaSqFt, 0);
-  const sbuArea = Math.max(carpetArea, Math.round(cfg.superBuiltUpSqFt || carpetArea));
+  const balconyRooms = sortedRooms.filter((r) => r.category === 'balcony');
+  const interiorRooms = sortedRooms.filter((r) => r.category !== 'balcony');
 
   let rooms: BlueprintRoom[] = [];
   if (balconyRooms.length > 0 && interiorRooms.length > 0) {
-    const balconyStripH = Math.min(78, Math.max(52, Math.round(outerFrame.height * 0.16)));
+    const balconyStripH = Math.min(78, Math.max(52, Math.round(defaultOuterFrame.height * 0.16)));
     const interiorFrame = {
-      x: outerFrame.x,
-      y: outerFrame.y,
-      width: outerFrame.width,
-      height: outerFrame.height - balconyStripH,
+      x: defaultOuterFrame.x,
+      y: defaultOuterFrame.y,
+      width: defaultOuterFrame.width,
+      height: defaultOuterFrame.height - balconyStripH,
     };
     const balconyFrame = {
-      x: outerFrame.x,
-      y: outerFrame.y + interiorFrame.height,
-      width: outerFrame.width,
+      x: defaultOuterFrame.x,
+      y: defaultOuterFrame.y + interiorFrame.height,
+      width: defaultOuterFrame.width,
       height: balconyStripH,
     };
     rooms = [
@@ -362,19 +766,21 @@ function buildMeasuredLayout(
       ...packRoomsIntoRect(balconyRooms, balconyFrame),
     ];
   } else {
-    rooms = packRoomsIntoRect(specRooms, outerFrame);
+    rooms = packRoomsIntoRect(sortedRooms, defaultOuterFrame);
   }
 
   return {
     canvasWidth,
     canvasHeight,
-    outerFrame,
+    outerFrame: defaultOuterFrame,
     rooms,
     carpetAreaSqFt: carpetArea,
     superBuiltUpSqFt: sbuArea,
     balconyAreaSqFt: balconyTotal,
-    wallAndCommonAreaSqFt: Math.max(0, sbuArea - carpetArea - balconyTotal),
+    utilityAreaSqFt: utilityTotal,
+    wallAndCommonAreaSqFt: Math.max(0, sbuArea - carpetArea),
     dataSource: 'measured_floor_plan',
+    isExactFromDrawing: false,
     facingAngleDeg: getFacingAngleDeg(cfg.facing),
     scaleLabel: `${cfg.label} · Measured Plan Schedule`,
   };
@@ -450,6 +856,7 @@ function buildOpenPlotLayout(cfg: FlatConfig): BlueprintLayoutResult {
     carpetAreaSqFt: sqFt,
     superBuiltUpSqFt: sqFt,
     balconyAreaSqFt: 0,
+    utilityAreaSqFt: 0,
     wallAndCommonAreaSqFt: 0,
     dataSource: 'unit_spec_parametric',
     facingAngleDeg: getFacingAngleDeg(cfg.facing),
@@ -471,10 +878,6 @@ function buildParametricResidentialLayout(
 
   const bhkCount = parseBhkCount(cfg.bhk || '', cfg.label || '');
   const sbu = Math.max(550, Math.round(cfg.superBuiltUpSqFt || bhkCount * 560));
-  const rawCarpet =
-    cfg.carpetAreaSqFt > 0 && cfg.carpetAreaSqFt <= sbu
-      ? Math.round(cfg.carpetAreaSqFt)
-      : Math.round(sbu * 0.72);
   const bathrooms = Math.max(1, Math.min(6, Math.round(cfg.bathrooms || bhkCount)));
   const balconies = Math.max(
     0,
@@ -484,12 +887,18 @@ function buildParametricResidentialLayout(
 
   const balconyAreaEach = Math.max(36, Math.round(sbu * 0.032));
   const totalBalconyArea = balconies * balconyAreaEach;
-  const wallAndCommon = Math.max(0, sbu - rawCarpet - totalBalconyArea);
+  const rawCarpet =
+    cfg.carpetAreaSqFt > 0 && cfg.carpetAreaSqFt <= sbu
+      ? Math.round(cfg.carpetAreaSqFt)
+      : Math.min(sbu, Math.round(sbu * 0.72) + totalBalconyArea);
+  const interiorRoomBudget =
+    rawCarpet > totalBalconyArea + 280 ? rawCarpet - totalBalconyArea : rawCarpet;
+  const wallAndCommon = Math.max(0, sbu - rawCarpet);
 
   // Build architectural room list based on configuration & floor level
   const rooms: BlueprintRoom[] = [];
   const scaleArea = (weight: number, totalWeight: number) =>
-    Math.max(24, Math.round((rawCarpet * weight) / totalWeight));
+    Math.max(24, Math.round((interiorRoomBudget * weight) / totalWeight));
 
   // Level-specific villa partition
   if (isVilla && floorLevel === 'First Floor') {
@@ -601,6 +1010,7 @@ function buildParametricResidentialLayout(
       carpetAreaSqFt: rawCarpet,
       superBuiltUpSqFt: sbu,
       balconyAreaSqFt: totalBalconyArea,
+      utilityAreaSqFt: 0,
       wallAndCommonAreaSqFt: wallAndCommon,
       dataSource: 'unit_spec_parametric',
       facingAngleDeg: getFacingAngleDeg(cfg.facing),
@@ -689,6 +1099,7 @@ function buildParametricResidentialLayout(
       carpetAreaSqFt: rawCarpet,
       superBuiltUpSqFt: sbu,
       balconyAreaSqFt: totalBalconyArea,
+      utilityAreaSqFt: 0,
       wallAndCommonAreaSqFt: wallAndCommon,
       dataSource: 'unit_spec_parametric',
       facingAngleDeg: getFacingAngleDeg(cfg.facing),
@@ -916,6 +1327,10 @@ function buildParametricResidentialLayout(
     }
   }
 
+  const utilityTotal = rooms
+    .filter((r) => r.category === 'utility')
+    .reduce((s, r) => s + r.areaSqFt, 0);
+
   return {
     canvasWidth,
     canvasHeight,
@@ -924,6 +1339,7 @@ function buildParametricResidentialLayout(
     carpetAreaSqFt: rawCarpet,
     superBuiltUpSqFt: sbu,
     balconyAreaSqFt: totalBalconyArea,
+    utilityAreaSqFt: utilityTotal,
     wallAndCommonAreaSqFt: wallAndCommon,
     dataSource: 'unit_spec_parametric',
     facingAngleDeg: getFacingAngleDeg(cfg.facing),

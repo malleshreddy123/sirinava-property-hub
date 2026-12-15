@@ -15,7 +15,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Compass,
   Globe,
   Home,
   Layers,
@@ -38,7 +37,6 @@ import {
 import { PropertyRecord } from '../types/property';
 import {
   buildProjectWhatsAppUrl,
-  classifyPropertiesByZone,
   computeLocalityClusters,
   formatCompactCurrencyShort,
   formatCurrencyPerSqFt,
@@ -47,10 +45,7 @@ import {
   getPropertyRatePerSqFt,
   getSanitizedPropertyMetrics,
   LocalityClusterItem,
-  MAP_ZONE_ORDER,
-  MapZoneKey,
   PropertyRateSummary,
-  ZoneSummaryItem,
 } from '../utils/propertyMetrics';
 
 export type MapStyleKey = 'light' | 'dark' | 'satellite' | 'hybrid' | 'terrain';
@@ -121,6 +116,82 @@ function formatMapPropertySummary(property: PropertyRecord): string {
   return `${specs} · ${property.totalTowers} ${
     property.totalTowers === 1 ? 'Tower' : 'Towers'
   }`;
+}
+
+interface DeoverlappedProperty {
+  property: PropertyRecord;
+  displayLat: number;
+  displayLng: number;
+}
+
+function deoverlapPropertyPins(
+  items: PropertyRecord[],
+  zoom: number
+): DeoverlappedProperty[] {
+  const valid = items.filter(
+    (p) => Number.isFinite(p.lat) && Number.isFinite(p.lng)
+  );
+  if (valid.length <= 1) {
+    return valid.map((p) => ({
+      property: p,
+      displayLat: p.lat,
+      displayLng: p.lng,
+    }));
+  }
+
+  const clampedZoom = Math.max(9, Math.min(20, zoom));
+  const scale = Math.pow(2, clampedZoom);
+  const lngDegPerPx = 360 / (256 * scale);
+  const minDxPx = 58;
+  const minDyPx = 28;
+
+  const placed: Array<{ lat: number; lng: number }> = [];
+  const resolved = new Map<string, DeoverlappedProperty>();
+  const sorted = [...valid].sort((a, b) => a.id.localeCompare(b.id));
+
+  for (const prop of sorted) {
+    const cosLat = Math.max(0.25, Math.cos((prop.lat * Math.PI) / 180));
+    const latDegPerPx = lngDegPerPx * cosLat;
+
+    let candidateLat = prop.lat;
+    let candidateLng = prop.lng;
+
+    const collides = (cLat: number, cLng: number) =>
+      placed.some((other) => {
+        const dxPx = Math.abs(cLng - other.lng) / lngDegPerPx;
+        const dyPx = Math.abs(cLat - other.lat) / latDegPerPx;
+        return dxPx < minDxPx && dyPx < minDyPx;
+      });
+
+    if (collides(candidateLat, candidateLng)) {
+      let found = false;
+      for (let ring = 1; ring <= 4 && !found; ring++) {
+        const radiusPx = 24 + ring * 14;
+        const steps = 8 + ring * 4;
+        for (let step = 0; step < steps; step++) {
+          const angle = (step / steps) * Math.PI * 2 + ring * 0.45;
+          const testLat =
+            prop.lat + Math.sin(angle) * radiusPx * latDegPerPx * 0.72;
+          const testLng = prop.lng + Math.cos(angle) * radiusPx * lngDegPerPx;
+          if (!collides(testLat, testLng)) {
+            candidateLat = testLat;
+            candidateLng = testLng;
+            found = true;
+            break;
+          }
+        }
+      }
+    }
+
+    placed.push({ lat: candidateLat, lng: candidateLng });
+    resolved.set(prop.id, {
+      property: prop,
+      displayLat: candidateLat,
+      displayLng: candidateLng,
+    });
+  }
+
+  return valid.map((p) => resolved.get(p.id)!);
 }
 
 export interface PropertyMapViewProps {
@@ -294,8 +365,7 @@ const HyderabadOrrLayer: React.FC<{
  */
 const MapCameraAndBoundsController: React.FC<{
   properties: PropertyRecord[];
-  zoneProperties: PropertyRecord[];
-  activeZone: MapZoneKey;
+  visibleProperties: PropertyRecord[];
   jumpTarget?: { lat: number; lng: number; label: string } | null;
   focusTarget?: {
     propertyId: string;
@@ -311,8 +381,7 @@ const MapCameraAndBoundsController: React.FC<{
   onVisibleIdsChange: (visibleIds: string[] | null) => void;
 }> = ({
   properties,
-  zoneProperties,
-  activeZone,
+  visibleProperties,
   jumpTarget,
   focusTarget,
   clusterTarget,
@@ -323,8 +392,8 @@ const MapCameraAndBoundsController: React.FC<{
   onVisibleIdsChange,
 }) => {
   const map = useMap();
-  const propertiesRef = useRef(zoneProperties);
-  propertiesRef.current = zoneProperties;
+  const propertiesRef = useRef(visibleProperties);
+  propertiesRef.current = visibleProperties;
 
   useEffect(() => {
     if (!map || !clusterTarget) return;
@@ -359,7 +428,7 @@ const MapCameraAndBoundsController: React.FC<{
 
   useEffect(() => {
     if (!map || jumpTarget) return;
-    const targetList = zoneProperties.length > 0 ? zoneProperties : properties;
+    const targetList = visibleProperties.length > 0 ? visibleProperties : properties;
     if (targetList.length === 0) {
       if (!focusTargetRef.current) {
         map.panTo(DEFAULT_CENTER);
@@ -384,9 +453,9 @@ const MapCameraAndBoundsController: React.FC<{
       }
     });
     if (!bounds.isEmpty()) {
-      map.fitBounds(bounds, { top: 84, right: 64, bottom: 72, left: 48 });
+      map.fitBounds(bounds, { top: 48, right: 44, bottom: 40, left: 32 });
     }
-  }, [map, zoneProperties, properties, activeZone, resetSignal, jumpTarget]);
+  }, [map, visibleProperties, properties, resetSignal, jumpTarget]);
 
   useEffect(() => {
     if (!map) return;
@@ -429,63 +498,9 @@ const MapCameraAndBoundsController: React.FC<{
       zoomListener.remove();
       idleListener.remove();
     };
-  }, [map, searchAsIMove, zoneProperties, onZoomChange, onVisibleIdsChange]);
+  }, [map, searchAsIMove, visibleProperties, onZoomChange, onVisibleIdsChange]);
 
   return null;
-};
-
-interface ZoneSummaryMarkerProps {
-  summary: ZoneSummaryItem;
-  isSelected: boolean;
-  onSelectZone: (zone: Exclude<MapZoneKey, 'all'>) => void;
-}
-
-const ZoneSummaryMarker: React.FC<ZoneSummaryMarkerProps> = ({
-  summary,
-  isSelected,
-  onSelectZone,
-}) => {
-  const [markerRef] = useAdvancedMarkerRef();
-
-  const priceText =
-    summary.avgPrice > 0
-      ? formatCompactCurrencyShort(summary.avgPrice, summary.currency)
-      : summary.avgRatePerSqFt > 0
-        ? formatMarkerSqFtRate(summary.avgRatePerSqFt, summary.currency)
-        : '';
-
-  return (
-    <AdvancedMarker
-      ref={markerRef}
-      position={{ lat: summary.centroidLat, lng: summary.centroidLng }}
-      zIndex={isSelected ? 45 : 28}
-      title={`${summary.zone} Zone · ${summary.count} ${
-        summary.count === 1 ? 'project' : 'projects'
-      }`}
-      onClick={() => onSelectZone(summary.zone)}
-    >
-      <div
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border shadow-md cursor-pointer select-none transition-transform hover:scale-105 ${
-          isSelected
-            ? 'bg-teal-700 text-white border-teal-900'
-            : 'bg-slate-900/92 text-white border-slate-700/80'
-        }`}
-      >
-        <span className="w-1.5 h-1.5 rounded-full bg-teal-400 shrink-0" />
-        <span className="text-[11px] font-semibold tracking-tight">
-          {summary.zone}
-        </span>
-        {priceText && (
-          <span className="font-mono-nums text-[11px] text-slate-200">
-            {priceText}
-          </span>
-        )}
-        <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-white/15 text-[10px] font-bold tabular-nums text-white">
-          {summary.count}
-        </span>
-      </div>
-    </AdvancedMarker>
-  );
 };
 
 interface LocalityClusterMarkerProps {
@@ -549,10 +564,11 @@ const LocalityClusterMarker: React.FC<LocalityClusterMarkerProps> = ({
 
 interface PropertyMarkerItemProps {
   property: PropertyRecord;
+  displayLat: number;
+  displayLng: number;
   rateSummary: PropertyRateSummary;
   primaryRate: number;
   displayMode: PinDisplayMode;
-  showProjectName?: boolean;
   isActive: boolean;
   isSelectedInWindow: boolean;
   isSpotlightActive?: boolean;
@@ -566,10 +582,11 @@ interface PropertyMarkerItemProps {
 
 const PropertyMarkerItem: React.FC<PropertyMarkerItemProps> = ({
   property,
+  displayLat,
+  displayLng,
   rateSummary,
   primaryRate,
   displayMode,
-  showProjectName = false,
   isActive,
   isSelectedInWindow,
   isSpotlightActive = true,
@@ -607,12 +624,12 @@ const PropertyMarkerItem: React.FC<PropertyMarkerItemProps> = ({
     property.propertyType === 'Villa' || property.propertyType === 'Plot';
 
   const pinSurfaceClasses = isFocused
-    ? 'bg-slate-950 text-white border-amber-400 scale-110 ring-4 ring-amber-400/55 shadow-[0_12px_32px_rgba(15,23,42,0.65)]'
+    ? 'bg-slate-950 text-white border-amber-400 scale-110 ring-2 ring-amber-400/55 shadow-[0_8px_24px_rgba(15,23,42,0.55)]'
     : isNewLaunch
-      ? 'bg-rose-600 text-white border-white ring-2 ring-rose-400/50 shadow-[0_6px_22px_rgba(225,29,72,0.5)] hover:bg-rose-700 hover:scale-105'
+      ? 'bg-rose-600 text-white border-white ring-1 ring-rose-400/50 shadow-[0_4px_14px_rgba(225,29,72,0.42)] hover:bg-rose-700 hover:scale-105'
       : isVillaOrPlot
-        ? 'bg-amber-600 text-white border-white ring-2 ring-amber-400/50 shadow-[0_6px_22px_rgba(217,119,6,0.48)] hover:bg-amber-700 hover:scale-105'
-        : 'bg-teal-700 text-white border-white ring-2 ring-teal-400/50 shadow-[0_6px_22px_rgba(15,118,110,0.5)] hover:bg-teal-800 hover:scale-105';
+        ? 'bg-amber-600 text-white border-white ring-1 ring-amber-400/50 shadow-[0_4px_14px_rgba(217,119,6,0.4)] hover:bg-amber-700 hover:scale-105'
+        : 'bg-teal-700 text-white border-white ring-1 ring-teal-400/50 shadow-[0_4px_14px_rgba(15,118,110,0.42)] hover:bg-teal-800 hover:scale-105';
 
   const pointerStemClasses = isFocused
     ? 'bg-slate-950 border-amber-400'
@@ -633,7 +650,7 @@ const PropertyMarkerItem: React.FC<PropertyMarkerItemProps> = ({
   return (
     <AdvancedMarker
       ref={markerRef}
-      position={{ lat: property.lat, lng: property.lng }}
+      position={{ lat: displayLat, lng: displayLng }}
       zIndex={zIndex}
       title={`${property.title} · ${
         hasValidSqFtRate ? rateSummary.display : sanitizedMetrics.priceDisplay
@@ -649,31 +666,31 @@ const PropertyMarkerItem: React.FC<PropertyMarkerItemProps> = ({
           setLocallyHovered(false);
           onHover?.(null);
         }}
-        className={`property-highlight-marker relative flex flex-col items-center cursor-pointer select-none transition-all duration-200 ${
+        className={`property-highlight-marker relative flex flex-col items-center cursor-pointer select-none transition-all duration-150 ${
           isDimmedByOtherFocus && !isFocused
             ? 'opacity-65 scale-95'
             : 'opacity-100 scale-100'
         }`}
       >
-        {/* Luminous beacon wave pulsing behind each property */}
+        {/* Subtle luminous beacon wave behind each property */}
         {isSpotlightActive && (
           <div
             aria-hidden="true"
-            className={`pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full ${
+            className={`pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full ${
               isFocused
-                ? 'property-beacon-wave-active bg-amber-400/50 ring-2 ring-amber-400'
+                ? 'property-beacon-wave-active bg-amber-400/45 ring-2 ring-amber-400'
                 : isNewLaunch
-                  ? 'property-beacon-wave bg-rose-500/35 ring-1 ring-rose-400/40'
+                  ? 'property-beacon-wave bg-rose-500/30 ring-1 ring-rose-400/35'
                   : isVillaOrPlot
-                    ? 'property-beacon-wave bg-amber-500/35 ring-1 ring-amber-400/40'
-                    : 'property-beacon-wave bg-teal-500/35 ring-1 ring-teal-400/40'
+                    ? 'property-beacon-wave bg-amber-500/30 ring-1 ring-amber-400/35'
+                    : 'property-beacon-wave bg-teal-500/30 ring-1 ring-teal-400/35'
             }`}
           />
         )}
 
-        {/* Rich preview card on hover */}
-        {locallyHovered && !isSelectedInWindow && (
-          <div className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-xl bg-slate-950/95 px-3 py-1.5 text-[11px] font-medium text-white shadow-2xl border border-slate-700/90 flex items-center gap-2 z-50">
+        {/* Single rich preview card on hover or list-card highlight */}
+        {isFocused && !isSelectedInWindow && (
+          <div className="pointer-events-none absolute bottom-full mb-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-xl bg-slate-950 px-2.5 py-1.5 text-[11px] font-medium text-white shadow-2xl border border-slate-700 flex items-center gap-2 z-50">
             {property.coverImage && (
               <img
                 src={property.coverImage}
@@ -691,26 +708,21 @@ const PropertyMarkerItem: React.FC<PropertyMarkerItemProps> = ({
         )}
 
         <div
-          className={`px-2.5 py-1 rounded-full border-2 transition-all duration-150 whitespace-nowrap flex items-center gap-1.5 ${pinSurfaceClasses}`}
+          className={`px-2 py-0.5 rounded-full border-[1.5px] transition-all duration-150 whitespace-nowrap flex items-center gap-1 ${pinSurfaceClasses}`}
         >
-          <MarkerIcon className="w-3 h-3 shrink-0 opacity-95" />
-          <span className="font-sans text-[12px] font-bold tracking-tight tabular-nums leading-tight">
+          <MarkerIcon className="w-2.5 h-2.5 shrink-0 opacity-95" />
+          <span className="font-sans text-[11px] font-bold tracking-tight tabular-nums leading-tight">
             {showSqFt ? formattedSqFt : shortPrice}
           </span>
           {showSqFt && (
-            <span className="text-[9.5px] font-semibold tracking-tight leading-none text-white/85">
+            <span className="text-[9px] font-semibold tracking-tight leading-none text-white/85">
               /sft
-            </span>
-          )}
-          {(showProjectName || isFocused) && (
-            <span className="max-w-[118px] truncate text-[11px] font-semibold text-white/95 border-l border-white/30 pl-1.5 leading-tight">
-              {property.title}
             </span>
           )}
         </div>
         <div
           aria-hidden="true"
-          className={`w-2.5 h-2.5 rotate-45 -mt-1.5 border-r-2 border-b-2 transition-colors duration-150 ${pointerStemClasses}`}
+          className={`w-2 h-2 rotate-45 -mt-1 border-r-[1.5px] border-b-[1.5px] transition-colors duration-150 ${pointerStemClasses}`}
         />
       </div>
     </AdvancedMarker>
@@ -737,11 +749,9 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [nearbyMenuOpen, setNearbyMenuOpen] = useState(false);
 
-  const [activeZone, setActiveZone] = useState<MapZoneKey>('all');
   const [spotlightMode, setSpotlightMode] = useState<boolean>(true);
   const [showTransitLayer, setShowTransitLayer] = useState(true);
   const [showOrrLayer, setShowOrrLayer] = useState(true);
-  const [showZonesLayer, setShowZonesLayer] = useState(true);
   const [showClusters, setShowClusters] = useState(true);
   const [onlyNewLaunches, setOnlyNewLaunches] = useState(false);
   const [pinDisplayMode, setPinDisplayMode] = useState<PinDisplayMode>('price');
@@ -810,26 +820,6 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
     return properties.filter((p) => p.possessionStatus === 'New Launch');
   }, [properties, onlyNewLaunches]);
 
-  const { zoneByPropertyId, zoneSummaries } = useMemo(
-    () => classifyPropertiesByZone(baseProperties),
-    [baseProperties]
-  );
-
-  // Reset activeZone to 'all' if city/filter set changes such that activeZone no longer has projects
-  useEffect(() => {
-    if (
-      activeZone !== 'all' &&
-      !zoneSummaries.some((z) => z.zone === activeZone)
-    ) {
-      setActiveZone('all');
-    }
-  }, [activeZone, zoneSummaries]);
-
-  const zoneFilteredProperties = useMemo(() => {
-    if (activeZone === 'all') return baseProperties;
-    return baseProperties.filter((p) => zoneByPropertyId[p.id] === activeZone);
-  }, [baseProperties, activeZone, zoneByPropertyId]);
-
   const rateLookup = useMemo(() => {
     const record: Record<
       string,
@@ -847,18 +837,18 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
   }, [properties]);
 
   const localityClusters = useMemo(
-    () => computeLocalityClusters(zoneFilteredProperties),
-    [zoneFilteredProperties]
+    () => computeLocalityClusters(baseProperties),
+    [baseProperties]
   );
 
   const shouldRenderClusters =
-    showClusters && currentZoom < 13 && zoneFilteredProperties.length > 4;
+    showClusters && currentZoom < 13 && baseProperties.length > 4;
 
   const { clusteredGroups, individualProperties } = useMemo(() => {
     if (!shouldRenderClusters) {
       return {
         clusteredGroups: [] as LocalityClusterItem[],
-        individualProperties: zoneFilteredProperties,
+        individualProperties: baseProperties,
       };
     }
 
@@ -882,11 +872,16 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
   }, [
     shouldRenderClusters,
     localityClusters,
-    zoneFilteredProperties,
+    baseProperties,
     highlightedPropertyId,
     selectedPropertyId,
     activeInfo,
   ]);
+
+  const positionedProperties = useMemo(
+    () => deoverlapPropertyPins(individualProperties, currentZoom),
+    [individualProperties, currentZoom]
+  );
 
   const anyPropertyFocused = Boolean(
     highlightedPropertyId ||
@@ -900,26 +895,25 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
       setInViewIds(visibleIds);
       if (searchAsIMove) {
         onBoundsPropertiesChange?.(visibleIds);
-      } else if (activeZone !== 'all' || onlyNewLaunches) {
-        onBoundsPropertiesChange?.(zoneFilteredProperties.map((p) => p.id));
+      } else if (onlyNewLaunches) {
+        onBoundsPropertiesChange?.(baseProperties.map((p) => p.id));
       } else {
         onBoundsPropertiesChange?.(null);
       }
     },
     [
       searchAsIMove,
-      activeZone,
       onlyNewLaunches,
-      zoneFilteredProperties,
+      baseProperties,
       onBoundsPropertiesChange,
     ]
   );
 
-  // Sync parent filter state immediately if user unchecks searchAsIMove or toggles zone
+  // Sync parent filter state immediately if user toggles searchAsIMove or new launches
   useEffect(() => {
     if (!searchAsIMove) {
-      if (activeZone !== 'all' || onlyNewLaunches) {
-        onBoundsPropertiesChange?.(zoneFilteredProperties.map((p) => p.id));
+      if (onlyNewLaunches) {
+        onBoundsPropertiesChange?.(baseProperties.map((p) => p.id));
       } else {
         onBoundsPropertiesChange?.(null);
       }
@@ -928,9 +922,8 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
     }
   }, [
     searchAsIMove,
-    activeZone,
     onlyNewLaunches,
-    zoneFilteredProperties,
+    baseProperties,
     inViewIds,
     onBoundsPropertiesChange,
   ]);
@@ -963,28 +956,12 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
   }, [activeInfo, rateLookup]);
 
   const mapStats = useMemo(() => {
-    const total = zoneFilteredProperties.length;
+    const total = baseProperties.length;
     const visibleCount =
-      inViewIds !== null ? inViewIds.length : zoneFilteredProperties.length;
-    const newLaunchCount = zoneFilteredProperties.filter(
-      (p) => p.possessionStatus === 'New Launch'
-    ).length;
+      inViewIds !== null ? inViewIds.length : baseProperties.length;
 
-    const cities = Array.from(
-      new Set(zoneFilteredProperties.map((p) => p.city).filter(Boolean))
-    );
-    const cityLabel = cities.length === 1 ? cities[0] : '';
-
-    return { total, visibleCount, newLaunchCount, cityLabel };
-  }, [zoneFilteredProperties, inViewIds]);
-
-  const zoneCountMap = useMemo(() => {
-    const counts: Record<string, number> = {};
-    zoneSummaries.forEach((z) => {
-      counts[z.zone] = z.count;
-    });
-    return counts;
-  }, [zoneSummaries]);
+    return { total, visibleCount };
+  }, [baseProperties, inViewIds]);
 
   const isHyderabadContext = useMemo(() => {
     if (
@@ -1052,102 +1029,18 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
           : 'rounded-xl border border-slate-200'
       }`}
     >
-      {/* Top-Left Floating Zone Bar & Nearby Layers Control */}
-      <div className="absolute top-3 left-3 right-16 z-10 flex flex-wrap items-center gap-2 pointer-events-none">
-        <div
-          className="pointer-events-auto inline-flex items-center gap-0.5 p-1 bg-white/95 backdrop-blur-sm border border-slate-200/90 rounded-full shadow-[0_4px_16px_rgba(15,23,42,0.12)] overflow-x-auto max-w-full"
-          role="group"
-          aria-label="Filter map by geographic zone"
-        >
-          <button
-            type="button"
-            onClick={() => setActiveZone('all')}
-            className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              activeZone === 'all'
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
-            }`}
-          >
-            All zones
-          </button>
-          {MAP_ZONE_ORDER.map((zone) => {
-            const count = zoneCountMap[zone] ?? 0;
-            const selected = activeZone === zone;
-            return (
-              <button
-                key={zone}
-                type="button"
-                disabled={count === 0}
-                onClick={() => setActiveZone(zone)}
-                className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  selected
-                    ? 'bg-slate-900 text-white font-semibold shadow-xs'
-                    : count === 0
-                      ? 'text-slate-300 cursor-not-allowed'
-                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-950'
-                }`}
-              >
-                {zone}
-              </button>
-            );
-          })}
-        </div>
-
-        {isHyderabadContext && (
-          <button
-            type="button"
-            aria-pressed={showOrrLayer}
-            title={
-              showOrrLayer
-                ? `Hide ${HYDERABAD_ORR_META.name}`
-                : `Highlight ${HYDERABAD_ORR_META.name}`
-            }
-            onClick={() => setShowOrrLayer((prev) => !prev)}
-            className={`pointer-events-auto h-8 px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.1)] transition-colors whitespace-nowrap shrink-0 ${
-              showOrrLayer
-                ? 'bg-orange-600 border-orange-700 text-white hover:bg-orange-700'
-                : 'bg-white/95 border-slate-200 text-slate-700 hover:border-orange-500 hover:text-orange-700'
-            }`}
-          >
-            <Route className="w-3.5 h-3.5 shrink-0" />
-            <span>ORR</span>
-          </button>
-        )}
-
-        {/* Spotlight Properties (Subdue Surroundings) Toggle */}
-        <button
-          type="button"
-          aria-pressed={spotlightMode}
-          title={
-            spotlightMode
-              ? 'Spotlight Active: Properties highlighted & surroundings subdued (Click to disable)'
-              : 'Enable Spotlight: Highlight properties with beacons & subdue surroundings'
-          }
-          onClick={() => setSpotlightMode((prev) => !prev)}
-          className={`pointer-events-auto h-8 px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.1)] transition-all whitespace-nowrap shrink-0 ${
-            spotlightMode
-              ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-amber-500/25 ring-2 ring-amber-400/40'
-              : 'bg-white/95 border-slate-200 text-slate-700 hover:border-slate-300'
-          }`}
-        >
-          <Sparkles className={`w-3.5 h-3.5 ${spotlightMode ? 'fill-slate-950' : 'text-slate-500'}`} />
-          <span>{spotlightMode ? 'Spotlight ON' : 'Spotlight'}</span>
-        </button>
-
-        {/* Nearby & Map Layers Popover Trigger */}
+      {/* Compact Top-Left Map Controls — kept minimal so the map canvas stays unobstructed */}
+      <div className="absolute top-2.5 left-2.5 right-14 z-10 flex items-center gap-1.5 pointer-events-none">
         <div ref={nearbyMenuRef} className="relative pointer-events-auto">
           <button
             type="button"
             aria-expanded={nearbyMenuOpen}
             aria-haspopup="dialog"
             onClick={() => setNearbyMenuOpen((prev) => !prev)}
-            className={`h-8 px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_4px_14px_rgba(15,23,42,0.1)] transition-colors whitespace-nowrap shrink-0 ${
-              nearbyMenuOpen || showTransitLayer || onlyNewLaunches
-                ? 'bg-white/95 border-slate-200 text-slate-900 hover:border-teal-700'
-                : 'bg-white/95 border-slate-200 text-slate-700 hover:border-slate-300'
-            }`}
+            className="h-8 px-2.5 rounded-lg border border-slate-200/90 bg-white/95 backdrop-blur-sm text-xs font-semibold text-slate-900 hover:border-teal-700 inline-flex items-center gap-1.5 shadow-sm transition-colors whitespace-nowrap shrink-0"
           >
-            <span>Nearby</span>
+            <Layers className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+            <span>Layers</span>
             <ChevronDown
               className={`w-3.5 h-3.5 text-slate-500 transition-transform duration-150 ${
                 nearbyMenuOpen ? 'rotate-180' : ''
@@ -1159,14 +1052,14 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
             <div
               role="dialog"
               aria-label="Map layers and marker preferences"
-              className="mt-2 w-72 bg-white/98 backdrop-blur-sm border border-slate-200 rounded-xl shadow-xl p-3.5 space-y-3 text-slate-900"
+              className="mt-1.5 w-68 bg-white/98 backdrop-blur-sm border border-slate-200 rounded-xl shadow-xl p-3 space-y-2.5 text-slate-900"
             >
               <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                 <span className="text-xs font-semibold text-slate-900">
-                  Map Layers & Display
+                  Map Layers & Pins
                 </span>
                 <span className="text-[11px] font-mono-nums text-slate-500">
-                  {zoneFilteredProperties.length} pins
+                  {baseProperties.length} pins
                 </span>
               </div>
 
@@ -1183,9 +1076,6 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
                     className="h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-600"
                   />
                 </label>
-                <p className="text-[10.5px] text-slate-500 -mt-1 pl-5.5 leading-snug">
-                  Highlights properties with luminous beacons and subdues surroundings
-                </p>
 
                 {isHyderabadContext && (
                   <label className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer">
@@ -1211,19 +1101,6 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
                     type="checkbox"
                     checked={showTransitLayer}
                     onChange={(e) => setShowTransitLayer(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer">
-                  <span className="inline-flex items-center gap-2">
-                    <Compass className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                    Zone Summary Badges
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={showZonesLayer}
-                    onChange={(e) => setShowZonesLayer(e.target.checked)}
                     className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
                   />
                 </label>
@@ -1302,10 +1179,35 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
             </div>
           )}
         </div>
+
+        {isHyderabadContext && (
+          <button
+            type="button"
+            aria-pressed={showOrrLayer}
+            title={
+              showOrrLayer
+                ? `Hide ${HYDERABAD_ORR_META.name}`
+                : `Highlight ${HYDERABAD_ORR_META.name}`
+            }
+            onClick={() => setShowOrrLayer((prev) => !prev)}
+            className={`pointer-events-auto h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 shadow-sm transition-colors whitespace-nowrap shrink-0 ${
+              showOrrLayer
+                ? 'bg-orange-600 border-orange-700 text-white hover:bg-orange-700'
+                : 'bg-white/95 border-slate-200 text-slate-700 hover:border-orange-500 hover:text-orange-700'
+            }`}
+          >
+            <Route className="w-3.5 h-3.5 shrink-0" />
+            <span>ORR</span>
+          </button>
+        )}
+
+        <span className="pointer-events-none h-8 px-2.5 rounded-lg bg-slate-900/85 backdrop-blur-sm text-white text-[11px] font-medium tabular-nums inline-flex items-center whitespace-nowrap shrink-0 shadow-sm">
+          {mapStats.visibleCount}/{mapStats.total} shown
+        </span>
       </div>
 
-      {/* Top-Right Vertical Map Control Stack matching reference screenshot */}
-      <div className="absolute top-3 right-3 z-10 flex flex-col items-end gap-2">
+      {/* Compact Top-Right Vertical Map Control Stack */}
+      <div className="absolute top-2.5 right-2.5 z-10 flex flex-col items-end gap-1.5">
         <div ref={styleMenuRef} className="relative">
           <button
             type="button"
@@ -1314,7 +1216,7 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
             aria-label="Select map style"
             title={`Map Style: ${activeMapStyle.label}`}
             onClick={() => setStyleMenuOpen((prev) => !prev)}
-            className="w-9 h-9 rounded-xl border border-slate-200 bg-white/95 hover:border-teal-700 text-slate-700 hover:text-teal-700 flex items-center justify-center shadow-md transition-colors"
+            className="w-8 h-8 rounded-lg border border-slate-200 bg-white/95 hover:border-teal-700 text-slate-700 hover:text-teal-700 flex items-center justify-center shadow-sm transition-colors"
           >
             <activeMapStyle.icon className="w-4 h-4" />
           </button>
@@ -1323,7 +1225,7 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
             <div
               role="listbox"
               aria-label="Map styles"
-              className="absolute right-0 top-11 w-60 bg-white/95 backdrop-blur-sm border border-slate-200 rounded-xl shadow-lg p-1.5 space-y-0.5"
+              className="absolute right-0 top-10 w-60 bg-white/95 backdrop-blur-sm border border-slate-200 rounded-xl shadow-lg p-1.5 space-y-0.5"
             >
               {MAP_STYLE_PRESETS.map((preset) => {
                 const Icon = preset.icon;
@@ -1371,47 +1273,17 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
 
         <button
           type="button"
-          aria-pressed={showTransitLayer}
-          title={showTransitLayer ? 'Hide Metro & Transit Layer' : 'Show Metro & Transit Layer'}
-          aria-label="Toggle Metro and Transit Layer"
-          onClick={() => setShowTransitLayer((v) => !v)}
-          className={`w-9 h-9 rounded-xl border flex items-center justify-center shadow-md transition-colors ${
-            showTransitLayer
-              ? 'bg-teal-700 border-teal-800 text-white'
-              : 'bg-white/95 border-slate-200 text-slate-700 hover:border-teal-700 hover:text-teal-700'
-          }`}
-        >
-          <TrainFront className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          aria-pressed={showZonesLayer}
-          title={showZonesLayer ? 'Hide Zone Badges' : 'Show Zone Badges'}
-          aria-label="Toggle Zone Summary Badges"
-          onClick={() => setShowZonesLayer((v) => !v)}
-          className={`w-9 h-9 rounded-xl border flex items-center justify-center shadow-md transition-colors ${
-            showZonesLayer
-              ? 'bg-slate-900 border-slate-950 text-white'
-              : 'bg-white/95 border-slate-200 text-slate-700 hover:border-teal-700 hover:text-teal-700'
-          }`}
-        >
-          <Compass className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
           aria-pressed={spotlightMode}
           title={
             spotlightMode
-              ? 'Spotlight Mode Active: Surroundings subdued and properties highlighted (Click to toggle standard view)'
-              : 'Enable Spotlight Mode: Highlight properties and subdue surroundings'
+              ? 'Spotlight Active: Surroundings subdued and properties highlighted'
+              : 'Enable Spotlight: Highlight properties and subdue surroundings'
           }
           aria-label="Toggle property spotlight mode"
           onClick={() => setSpotlightMode((v) => !v)}
-          className={`w-9 h-9 rounded-xl border flex items-center justify-center shadow-md transition-colors ${
+          className={`w-8 h-8 rounded-lg border flex items-center justify-center shadow-sm transition-colors ${
             spotlightMode
-              ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-amber-500/25 ring-2 ring-amber-400/40'
+              ? 'bg-amber-500 border-amber-600 text-slate-950'
               : 'bg-white/95 border-slate-200 text-slate-700 hover:border-teal-700 hover:text-teal-700'
           }`}
         >
@@ -1423,78 +1295,46 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
           title="Recenter map to fit all projects"
           aria-label="Fit all projects on map"
           onClick={() => {
-            setActiveZone('all');
             setResetSignal((n) => n + 1);
           }}
-          className="w-9 h-9 rounded-xl border border-slate-200 bg-white/95 hover:border-teal-700 text-slate-700 hover:text-teal-700 flex items-center justify-center shadow-md transition-colors"
+          className="w-8 h-8 rounded-lg border border-slate-200 bg-white/95 hover:border-teal-700 text-slate-700 hover:text-teal-700 flex items-center justify-center shadow-sm transition-colors"
         >
           <LocateFixed className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Bottom-Left "Search as I move the map" Toggle */}
+      {/* Compact Bottom-Left "Search as I move" Toggle */}
       {onSearchAsIMoveChange && (
-        <label className="absolute bottom-6 left-3 z-10 inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/95 backdrop-blur-sm border border-slate-200 shadow-[0_4px_14px_rgba(15,23,42,0.12)] cursor-pointer select-none">
+        <label className="absolute bottom-3 left-2.5 z-10 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/95 backdrop-blur-sm border border-slate-200 shadow-sm cursor-pointer select-none">
           <input
             type="checkbox"
             checked={searchAsIMove}
             onChange={(e) => onSearchAsIMoveChange(e.target.checked)}
-            className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
+            className="h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700"
           />
-          <span className="text-xs font-medium text-slate-800 whitespace-nowrap">
-            Search as I move the map
+          <span className="text-[11px] font-medium text-slate-800 whitespace-nowrap">
+            Search as I move
           </span>
         </label>
       )}
 
-      {/* Bottom-Center Dark Map Summary Status Pill */}
-      <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-10 hidden sm:flex">
-        <div className="px-4 py-1.5 rounded-full bg-slate-950/90 backdrop-blur-sm text-white text-xs font-medium shadow-lg border border-slate-800 whitespace-nowrap tabular-nums flex items-center gap-1.5">
-          <span>
-            {mapStats.visibleCount} of {mapStats.total}{' '}
-            {mapStats.cityLabel ? `${mapStats.cityLabel} ` : ''}
-            {mapStats.total === 1 ? 'project' : 'projects'} on the map
-          </span>
-          {spotlightMode && (
-            <span className="inline-flex items-center gap-1 text-amber-300 font-semibold">
-              <span aria-hidden="true">·</span>
-              <Sparkles className="w-3 h-3 fill-amber-400" />
-              <span>Properties Highlighted · Surroundings Subdued</span>
-            </span>
-          )}
-          {mapStats.newLaunchCount > 0 && (
-            <span className="text-amber-300">
-              · {mapStats.newLaunchCount}{' '}
-              {mapStats.newLaunchCount === 1 ? 'new launch' : 'new launches'}
-            </span>
-          )}
-          {showOrrLayer && isHyderabadContext && (
-            <span className="inline-flex items-center gap-1.5 text-orange-300">
-              <span aria-hidden="true">·</span>
-              <span className="w-3 h-0.5 rounded-full bg-orange-400 inline-block" />
-              <span>ORR {HYDERABAD_ORR_META.lengthKm} km</span>
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Bottom-Right Custom Zoom +/- Controls */}
-      <div className="absolute bottom-6 right-3 z-10 flex flex-col bg-white/95 border border-slate-200 rounded-xl shadow-md overflow-hidden">
+      {/* Compact Bottom-Right Zoom +/- Controls */}
+      <div className="absolute bottom-3 right-2.5 z-10 flex flex-col bg-white/95 border border-slate-200 rounded-lg shadow-sm overflow-hidden">
         <button
           type="button"
           aria-label="Zoom in"
           onClick={() => setZoomStepSignal({ delta: 1, ts: Date.now() })}
-          className="w-9 h-9 flex items-center justify-center text-slate-700 hover:bg-slate-100 hover:text-slate-950 transition-colors border-b border-slate-200"
+          className="w-8 h-8 flex items-center justify-center text-slate-700 hover:bg-slate-100 hover:text-slate-950 transition-colors border-b border-slate-200"
         >
-          <Plus className="w-4 h-4" />
+          <Plus className="w-3.5 h-3.5" />
         </button>
         <button
           type="button"
           aria-label="Zoom out"
           onClick={() => setZoomStepSignal({ delta: -1, ts: Date.now() })}
-          className="w-9 h-9 flex items-center justify-center text-slate-700 hover:bg-slate-100 hover:text-slate-950 transition-colors"
+          className="w-8 h-8 flex items-center justify-center text-slate-700 hover:bg-slate-100 hover:text-slate-950 transition-colors"
         >
-          <Minus className="w-4 h-4" />
+          <Minus className="w-3.5 h-3.5" />
         </button>
       </div>
 
@@ -1513,6 +1353,7 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
           defaultCenter={initialCenter}
           defaultZoom={11}
           gestureHandling="greedy"
+          clickableIcons={false}
           disableDefaultUI={false}
           zoomControl={false}
           streetViewControl={false}
@@ -1535,8 +1376,7 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
 
           <MapCameraAndBoundsController
             properties={baseProperties}
-            zoneProperties={zoneFilteredProperties}
-            activeZone={activeZone}
+            visibleProperties={baseProperties}
             jumpTarget={jumpTarget}
             focusTarget={focusTarget}
             clusterTarget={clusterTarget}
@@ -1546,24 +1386,6 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
             onZoomChange={setCurrentZoom}
             onVisibleIdsChange={handleVisibleIdsChange}
           />
-
-          {/* Zone Aggregate Markers (only for multi-project zones at regional zoom so single property pins are never obscured) */}
-          {showZonesLayer &&
-            activeZone === 'all' &&
-            zoneFilteredProperties.length >= 5 &&
-            currentZoom <= 12 &&
-            zoneSummaries
-              .filter((summary) => summary.count >= 2)
-              .map((summary) => (
-                <ZoneSummaryMarker
-                  key={summary.zone}
-                  summary={summary}
-                  isSelected={false}
-                  onSelectZone={(zone) =>
-                    setActiveZone((prev) => (prev === zone ? 'all' : zone))
-                  }
-                />
-              ))}
 
           {/* Locality Cluster Markers (shown when multiple projects share a locality at city zoom) */}
           {clusteredGroups.map((cluster) => (
@@ -1581,21 +1403,20 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
             />
           ))}
 
-          {/* Individual Project Pins */}
-          {individualProperties
-            .filter((property) => Number.isFinite(property.lat) && Number.isFinite(property.lng))
-            .map((property) => {
+          {/* Individual Project Pins (compact + de-overlapped so pins don't cover neighboring property places) */}
+          {positionedProperties.map(({ property, displayLat, displayLng }) => {
           const rateEntry = rateLookup[property.id];
           return (
             <PropertyMarkerItem
               key={property.id}
               property={property}
+              displayLat={displayLat}
+              displayLng={displayLng}
               rateSummary={
                 rateEntry?.summary ?? getPropertyRatePerSqFt(property)
               }
               primaryRate={rateEntry?.primaryRate ?? 0}
               displayMode={pinDisplayMode}
-              showProjectName={currentZoom >= 13}
               isActive={
                 highlightedPropertyId === property.id ||
                 selectedPropertyId === property.id ||
@@ -1617,61 +1438,77 @@ export const PropertyMapView: React.FC<PropertyMapViewProps> = ({
             onCloseClick={() => setActiveInfo(null)}
           >
             <div className="p-1 font-sans text-slate-900">
-              <div className="aspect-[16/9] w-full rounded-lg overflow-hidden bg-slate-100 mb-2.5">
-                {activeInfo.property.coverImage ? (
-                  <img
-                    src={activeInfo.property.coverImage}
-                    alt={activeInfo.property.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-slate-400">
-                    <Building2 className="w-6 h-6" />
-                  </div>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-500 mb-0.5">
-                {activeInfo.property.locality}, {activeInfo.property.city} ·{' '}
-                {activeInfo.property.possessionStatus}
-              </p>
-              <h4 className="font-display text-sm font-semibold text-slate-950 mb-1.5">
-                {activeInfo.property.title}
-              </h4>
-              <div className="flex flex-wrap items-center gap-2 mb-1.5">
-                {activeInfoRate && activeInfoRate.avgRate > 0 && (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 font-mono-nums text-[11px] font-bold text-slate-900">
-                    {formatCurrencyPerSqFt(
-                      Number.isFinite(activeInfoRate.minRate) &&
-                        activeInfoRate.minRate > 0
-                        ? activeInfoRate.minRate
-                        : activeInfoRate.avgRate,
-                      activeInfo.property.currency
-                    )}
-                  </span>
-                )}
-                <span className="font-mono-nums text-xs font-semibold text-teal-800">
-                  {getSanitizedPropertyMetrics(activeInfo.property).priceDisplay}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-600 mb-1">
-                {formatMapPropertySummary(activeInfo.property)}
-              </p>
-              <p className="font-mono-nums text-[11px] text-slate-600 mb-2">
-                Possession:{' '}
-                <span className="font-semibold text-slate-800">
-                  {formatPropertyPossessionMonthYear(activeInfo.property)}
-                </span>
-              </p>
-              {activeInfo.property.locationHighlights?.length > 0 && (
-                <p className="text-[11px] text-slate-500 mb-2.5 truncate">
-                  Nearby:{' '}
-                  {activeInfo.property.locationHighlights
-                    .slice(0, 2)
-                    .map((h) => `${h.name} (${h.distance})`)
-                    .join(' · ')}
+              <button
+                type="button"
+                onClick={() => {
+                  const target = activeInfo.property;
+                  setActiveInfo(null);
+                  onSelectProperty(target);
+                }}
+                aria-label={`Open full details for ${activeInfo.property.title}`}
+                className="w-full text-left group cursor-pointer focus:outline-none"
+              >
+                <div className="aspect-[16/9] w-full rounded-lg overflow-hidden bg-slate-100 mb-2.5">
+                  {activeInfo.property.coverImage ? (
+                    <img
+                      src={activeInfo.property.coverImage}
+                      alt={activeInfo.property.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-slate-400">
+                      <Building2 className="w-6 h-6" />
+                    </div>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 mb-0.5">
+                  {activeInfo.property.locality}, {activeInfo.property.city} ·{' '}
+                  {activeInfo.property.possessionStatus}
                 </p>
-              )}
+                <h4 className="font-display text-base font-semibold text-slate-950 group-hover:text-teal-800 transition-colors mb-1">
+                  {activeInfo.property.title}
+                </h4>
+                <div className="flex flex-wrap items-baseline gap-2 mb-1.5">
+                  <span className="font-mono-nums text-sm font-bold text-teal-900">
+                    {getSanitizedPropertyMetrics(activeInfo.property).priceDisplay}
+                  </span>
+                  {activeInfoRate && activeInfoRate.avgRate > 0 && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-300 text-xs">
+                        ·
+                      </span>
+                      <span className="font-mono-nums text-[11px] font-medium text-slate-600">
+                        {formatCurrencyPerSqFt(
+                          Number.isFinite(activeInfoRate.minRate) &&
+                            activeInfoRate.minRate > 0
+                            ? activeInfoRate.minRate
+                            : activeInfoRate.avgRate,
+                          activeInfo.property.currency
+                        )}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 mb-1">
+                  {formatMapPropertySummary(activeInfo.property)}
+                </p>
+                <p className="font-mono-nums text-[11px] text-slate-600 mb-2">
+                  Possession:{' '}
+                  <span className="font-semibold text-slate-800">
+                    {formatPropertyPossessionMonthYear(activeInfo.property)}
+                  </span>
+                </p>
+                {activeInfo.property.locationHighlights?.length > 0 && (
+                  <p className="text-[11px] text-slate-500 mb-2.5 truncate">
+                    Nearby:{' '}
+                    {activeInfo.property.locationHighlights
+                      .slice(0, 2)
+                      .map((h) => `${h.name} (${h.distance})`)
+                      .join(' · ')}
+                  </p>
+                )}
+              </button>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"

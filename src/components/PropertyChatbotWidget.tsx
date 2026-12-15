@@ -170,14 +170,9 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
       counts.set(loc, (counts.get(loc) || 0) + 1);
     });
 
-    const preferredOrder = ['Kokapet', 'Gachibowli', 'Financial District', 'Tellapur'];
     const sorted = Array.from(counts.keys()).sort((a, b) => {
-      const idxA = preferredOrder.findIndex((k) => k.toLowerCase() === a.toLowerCase());
-      const idxB = preferredOrder.findIndex((k) => k.toLowerCase() === b.toLowerCase());
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-      if (idxA !== -1) return -1;
-      if (idxB !== -1) return 1;
-      return (counts.get(b) || 0) - (counts.get(a) || 0);
+      const diff = (counts.get(b) || 0) - (counts.get(a) || 0);
+      return diff !== 0 ? diff : a.localeCompare(b);
     });
 
     return {
@@ -686,16 +681,16 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
         <section
           role="dialog"
           aria-label="Sirinava Estates Virtual Property Assistant"
-          className={`fixed right-4 sm:right-6 ${panelBottomClass} z-50 w-[calc(100vw-2rem)] sm:w-[404px] max-h-[min(660px,calc(100vh-7.5rem))] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden`}
+          className={`fixed right-4 sm:right-6 ${panelBottomClass} z-50 w-[calc(100vw-2rem)] sm:w-[404px] max-h-[min(640px,calc(100vh-9.5rem))] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden`}
         >
-          {/* Dark Navy Header */}
-          <header className="bg-[#0F243C] text-white px-4 py-3.5 flex items-center justify-between gap-3 shrink-0">
+          {/* Brand Teal Header */}
+          <header className="bg-teal-900 text-white px-4 py-3.5 flex items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-3 min-w-0">
               <div className="relative shrink-0">
                 {renderBotAvatar('w-10 h-10 border border-white/25')}
                 <span
                   aria-hidden="true"
-                  className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#0F243C]"
+                  className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-teal-900"
                 />
               </div>
               <div className="min-w-0">
@@ -746,7 +741,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                 </div>
               ) : (
                 <div key={msg.id} className="flex justify-end">
-                  <div className="bg-[#C4963B] text-white rounded-2xl rounded-br-md px-4 py-2 text-[13px] font-medium max-w-[84%] shadow-xs">
+                  <div className="bg-teal-700 text-white rounded-2xl rounded-br-md px-4 py-2 text-[13px] font-medium max-w-[84%] shadow-xs">
                     {msg.text}
                   </div>
                 </div>
@@ -825,7 +820,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                         <span
                           key={dot}
                           className={`w-1.5 h-1.5 rounded-full transition-colors ${
-                            dot <= currentStepNumber ? 'bg-[#C4963B]' : 'bg-slate-200'
+                            dot <= currentStepNumber ? 'bg-teal-700' : 'bg-slate-200'
                           }`}
                         />
                       )
@@ -872,7 +867,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                     setIntent('buy');
                     setStep('propertyType');
                   }}
-                  className="px-4 py-2 rounded-full border border-[#0F243C] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F243C] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  className="px-4 py-2 rounded-full border border-slate-300 bg-white hover:border-teal-700 hover:bg-teal-50/70 hover:text-teal-900 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <span aria-hidden="true">🏠</span>
                   Buy a home
@@ -883,7 +878,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                     setIntent('invest');
                     setStep('propertyType');
                   }}
-                  className="px-4 py-2 rounded-full border border-[#0F243C] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F243C] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  className="px-4 py-2 rounded-full border border-slate-300 bg-white hover:border-teal-700 hover:bg-teal-50/70 hover:text-teal-900 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <span aria-hidden="true">📈</span>
                   Invest
@@ -902,7 +897,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                       setPropertyType(opt.value);
                       setStep('locality');
                     }}
-                    className="px-3.5 py-2 rounded-full border border-[#0F243C] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F243C] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    className="px-3.5 py-2 rounded-full border border-slate-300 bg-white hover:border-teal-700 hover:bg-teal-50/70 hover:text-teal-900 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                   >
                     <span aria-hidden="true">{opt.emoji}</span>
                     {opt.label}
@@ -924,7 +919,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                         setShowOtherLocalities(false);
                         setStep('budget');
                       }}
-                      className="px-3.5 py-2 rounded-full border border-[#0F243C] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F243C] transition-colors whitespace-nowrap"
+                      className="px-3.5 py-2 rounded-full border border-slate-300 bg-white hover:border-teal-700 hover:bg-teal-50/70 hover:text-teal-900 text-xs font-semibold text-slate-800 transition-colors whitespace-nowrap"
                     >
                       {loc}
                     </button>
@@ -940,7 +935,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                         setShowOtherLocalities((prev) => !prev);
                       }
                     }}
-                    className="px-4 py-2 rounded-full border border-dashed border-slate-500 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F243C] inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                    className="px-4 py-2 rounded-full border border-dashed border-slate-400 bg-white hover:border-teal-700 hover:bg-teal-50/70 hover:text-teal-900 text-xs font-semibold text-slate-700 inline-flex items-center gap-2 transition-colors whitespace-nowrap"
                   >
                     <span>Other...</span>
                     <ChevronDown
@@ -962,7 +957,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                           setShowOtherLocalities(false);
                           setStep('budget');
                         }}
-                        className="px-3 py-1.5 rounded-full border border-slate-300 bg-slate-50 hover:bg-white hover:border-[#0F243C] text-[11px] font-medium text-slate-800 transition-colors"
+                        className="px-3 py-1.5 rounded-full border border-slate-300 bg-slate-50 hover:bg-white hover:border-teal-700 hover:text-teal-900 text-[11px] font-medium text-slate-800 transition-colors"
                       >
                         {loc}
                       </button>
@@ -974,7 +969,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                         setShowOtherLocalities(false);
                         setStep('budget');
                       }}
-                      className="px-3 py-1.5 rounded-full border border-slate-300 bg-white hover:border-[#0F243C] text-[11px] font-semibold text-teal-800 transition-colors"
+                      className="px-3 py-1.5 rounded-full border border-slate-300 bg-white hover:border-teal-700 text-[11px] font-semibold text-teal-800 transition-colors"
                     >
                       Any Locality
                     </button>
@@ -999,7 +994,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                       className={`px-3.5 py-2 rounded-full border text-xs font-semibold transition-colors whitespace-nowrap ${
                         isMuted
                           ? 'border-slate-400 text-slate-600 hover:border-slate-600 hover:text-slate-900 bg-white'
-                          : 'border-[#0F243C] text-[#0F243C] hover:bg-slate-50 bg-white'
+                          : 'border-slate-300 text-slate-800 hover:border-teal-700 hover:bg-teal-50/70 hover:text-teal-900 bg-white'
                       }`}
                     >
                       {opt.label}
@@ -1019,7 +1014,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                       key={plan}
                       type="button"
                       onClick={() => handleAdvanceFromPaymentPlan(plan)}
-                      className="px-3.5 py-2 rounded-full border border-[#0F243C] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F243C] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                      className="px-3.5 py-2 rounded-full border border-slate-300 bg-white hover:border-teal-700 hover:bg-teal-50/70 hover:text-teal-900 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                     >
                       <span>{plan}</span>
                       {count > 0 && (
@@ -1136,7 +1131,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                   <button
                     type="button"
                     onClick={handleProceedToContactForm}
-                    className="h-9 px-3 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                    className="h-9 px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shadow-xs"
                   >
                     {selectedProperties.length > 0
                       ? `Contact Details (${selectedProperties.length})`
@@ -1244,7 +1239,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="h-10 px-4 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] disabled:opacity-60 text-white text-xs font-semibold transition-colors"
+                    className="h-10 px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors shadow-xs"
                   >
                     {submitting ? 'Submitting request...' : 'Yes, call me back'}
                   </button>
@@ -1279,7 +1274,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
                       onApplyFilters(derivedSearchFilters);
                       setIsOpen(false);
                     }}
-                    className="h-9 px-3 rounded-lg bg-[#0F243C] hover:bg-[#173454] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                    className="h-9 px-3 rounded-lg bg-teal-800 hover:bg-teal-900 text-white text-xs font-semibold transition-colors whitespace-nowrap shadow-xs"
                   >
                     Apply to Explorer
                   </button>
@@ -1325,7 +1320,7 @@ export const PropertyChatbotWidget: React.FC<PropertyChatbotWidgetProps> = ({
             Live Chat
           </span>
 
-          <span className="w-14 h-14 rounded-full bg-[#0F243C] hover:bg-[#173454] text-white shadow-xl border-2 border-white flex items-center justify-center transition-transform duration-150 group-hover:scale-105">
+          <span className="w-14 h-14 rounded-full bg-teal-700 hover:bg-teal-800 text-white shadow-xl border-2 border-white flex items-center justify-center transition-transform duration-150 group-hover:scale-105">
             {isOpen ? (
               <X className="w-6 h-6" />
             ) : (

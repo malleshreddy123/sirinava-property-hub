@@ -6,7 +6,9 @@ import {
 } from '@vis.gl/react-google-maps';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   ArrowUpRight,
   Box,
   Building2,
@@ -80,6 +82,7 @@ import {
 import {
   calculateCarpetAreaFromFloorPlanApi,
   collectFloorPlanImagesForConfig,
+  resolveEffectiveCarpetAreaSqFt,
 } from '../utils/carpetAreaCalculator';
 import {
   buildGeneratedCostSheet,
@@ -128,7 +131,9 @@ import { PriceAppreciationChart } from './PriceAppreciationChart';
 import { ProjectApprovalsAndBuilderSection } from './ProjectApprovalsAndBuilderSection';
 import { PropertyFaqSection } from './PropertyFaqSection';
 import { PropertyProsConsSection } from './PropertyProsConsSection';
+import { handleScrollChaining, SUB_SCROLLER_CLASS } from '../utils/scrollChaining';
 import { PropertyUnitsTab } from './PropertyUnitsTab';
+import { ResalePropertiesSection } from './ResalePropertiesSection';
 import { SimilarPropertiesSection } from './SimilarPropertiesSection';
 import { UnitPriceComparisonPanel } from './UnitPriceComparisonPanel';
 import {
@@ -909,6 +914,47 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
     return applyCostSheetAvailabilityOverrides(baseInv.units, effectiveProperty).units;
   }, [effectiveProperty, liveUnits]);
 
+  const resaleInventoryUnits = useMemo(
+    () =>
+      resolvedInventoryUnits.filter(
+        (u) => u.sellerType === 'Resale' && u.status !== 'sold'
+      ),
+    [resolvedInventoryUnits]
+  );
+
+  const peerResaleListings = useMemo(() => {
+    if (!allProperties || allProperties.length === 0) return [];
+    const normalizeProjectName = (raw: string) =>
+      raw
+        .toLowerCase()
+        .replace(/\bresale\b/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const baseTitle = normalizeProjectName(property.title || '');
+    const baseDev = (property.developer || '').toLowerCase().trim();
+    const baseLoc = (property.locality || '').toLowerCase().trim();
+
+    return allProperties.filter((p) => {
+      if (p.id === property.id || p.publishStatus === 'draft') return false;
+      const isResale =
+        p.listingType === 'resale' || /\bresale\b/i.test(p.title || '');
+      if (!isResale) return false;
+      const pTitle = normalizeProjectName(p.title || '');
+      const titleMatch =
+        Boolean(baseTitle) &&
+        Boolean(pTitle) &&
+        (pTitle === baseTitle ||
+          (baseTitle.length >= 5 &&
+            (pTitle.includes(baseTitle) || baseTitle.includes(pTitle))));
+      const sameProjectContext =
+        Boolean(baseDev) &&
+        Boolean(baseLoc) &&
+        (p.developer || '').toLowerCase().trim() === baseDev &&
+        (p.locality || '').toLowerCase().trim() === baseLoc;
+      return titleMatch || sameProjectContext;
+    });
+  }, [allProperties, property.id, property.title, property.developer, property.locality]);
+
   const selectedFloorPlanUnit = useMemo(
     () =>
       selectedFloorPlanUnitId
@@ -1231,12 +1277,20 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
         ...(property.isGroupBuyEnabled ? (['group_buy'] as DetailTab[]) : []),
       ];
 
+      const isNearDocBottom =
+        window.innerHeight + window.scrollY >=
+        document.documentElement.scrollHeight - 60;
+
       let current: DetailTab = orderedTabs[0];
-      for (const tabKey of orderedTabs) {
-        const el = sectionRefs.current[tabKey];
-        if (!el) continue;
-        if (el.getBoundingClientRect().top <= triggerY) {
-          current = tabKey;
+      if (isNearDocBottom) {
+        current = orderedTabs[orderedTabs.length - 1];
+      } else {
+        for (const tabKey of orderedTabs) {
+          const el = sectionRefs.current[tabKey];
+          if (!el) continue;
+          if (el.getBoundingClientRect().top <= triggerY) {
+            current = tabKey;
+          }
         }
       }
 
@@ -1279,6 +1333,46 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
 
   const heroMosaicSlots = allPropertyGalleryItems.slice(0, 5);
   const extraGalleryCount = Math.max(0, allPropertyGalleryItems.length - 5);
+
+  const renderSectionTransitionFooter = (
+    currentLabel: string,
+    nextTab: DetailTab | null,
+    nextLabel: string | null
+  ) => {
+    if (!nextTab || !nextLabel) {
+      return (
+        <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5 text-xs text-slate-500">
+          <span className="text-[11px] text-slate-400">
+            End of {property.title} project details
+          </span>
+          <button
+            type="button"
+            onClick={() => switchDetailTab('elevations')}
+            className="inline-flex items-center gap-1.5 font-semibold text-teal-700 hover:text-teal-900 transition-colors cursor-pointer group"
+          >
+            <span>Back to Overview</span>
+            <ArrowUp className="w-3.5 h-3.5 group-hover:-translate-y-0.5 transition-transform" />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5 text-xs text-slate-500">
+        <span className="text-[11px] text-slate-400">
+          Scroll down or click to advance to next area
+        </span>
+        <button
+          type="button"
+          onClick={() => switchDetailTab(nextTab)}
+          className="inline-flex items-center gap-1.5 font-semibold text-teal-700 hover:text-teal-900 transition-colors cursor-pointer group"
+        >
+          <span>Continue to {nextLabel}</span>
+          <ArrowDown className="w-3.5 h-3.5 group-hover:translate-y-0.5 transition-transform" />
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div className="bg-[#F8F9FA] flex-1">
@@ -2236,7 +2330,46 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                   onOpenMortgageTab={() => switchDetailTab('mortgage')}
                   onSelectPeerProperty={onSelectPeerProperty}
                 />
+
+                {renderSectionTransitionFooter(
+                  'Overview & Project Highlights',
+                  'virtual_tour',
+                  '3D Virtual Tour & Walkthrough'
+                )}
         </section>
+
+        {(resaleInventoryUnits.length > 0 || peerResaleListings.length > 0) && (
+          <section
+            aria-label={`Resale Properties in ${property.title}`}
+            className="w-full bg-white border border-slate-200 rounded-xl p-5 sm:p-8 space-y-5"
+          >
+            <ResalePropertiesSection
+              property={effectiveProperty}
+              resaleUnits={resaleInventoryUnits}
+              peerResaleListings={peerResaleListings}
+              propertyMedia={cleanedMedia}
+              onCallUnit={(unit) => handleSelectUnitForInquiry(unit)}
+              onSelectUnit={(unit) => {
+                applyBuyerPickedUnit(unit);
+                setCostSheetMode('single');
+                switchDetailTab('cost_sheet');
+              }}
+              onViewUnitFloorPlan={(unit) => {
+                if (unit.configId) setSelectedConfigId(unit.configId);
+                setSelectedFloorPlanUnitId(unit.id);
+                switchDetailTab('floor_plans');
+              }}
+              onSelectPeerProperty={onSelectPeerProperty}
+              onCallPeerProperty={onSelectPeerProperty}
+            />
+
+            {renderSectionTransitionFooter(
+              'Resale Properties',
+              'virtual_tour',
+              '3D Virtual Tour & Walkthrough'
+            )}
+          </section>
+        )}
 
         <section
           id="section-virtual_tour"
@@ -2557,8 +2690,14 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                           : 'Size on Request'}
                     </p>
                     <p className="font-mono-nums text-[11px] text-slate-500 mt-0.5">
-                      {selectedFlatConfig?.carpetAreaSqFt
-                        ? `${selectedFlatConfig.carpetAreaSqFt.toLocaleString()} sq.ft. carpet`
+                      {selectedFlatConfig
+                        ? `${resolveEffectiveCarpetAreaSqFt({
+                            carpetAreaSqFt: selectedFlatConfig.carpetAreaSqFt,
+                            carpetAreaRooms: selectedFlatConfig.carpetAreaRooms,
+                            superBuiltUpSqFt: selectedFlatConfig.superBuiltUpSqFt,
+                            plotSizeSqYards: selectedFlatConfig.plotSizeSqYards,
+                            propertyType: property.propertyType,
+                          }).toLocaleString()} sq.ft. carpet`
                         : `${property.totalUnits} total units`}
                     </p>
                   </div>
@@ -2599,6 +2738,12 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                 Preparing 360° &amp; walkthrough tour...
               </div>
             </div>
+          )}
+
+          {renderSectionTransitionFooter(
+            'Virtual Tour & Walkthrough',
+            'layout',
+            isVilla || isPlot ? 'Master Layout & Roads' : 'Master Layout & Towers'
           )}
         </section>
 
@@ -2870,6 +3015,12 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                   </div>
                 )}
           </div>
+
+          {renderSectionTransitionFooter(
+            'Master Layout & Enclave Plan',
+            'floor_plans',
+            isPlot ? 'Plot Sizes & Facings' : isVilla ? 'Villa Floor Plans' : 'Flat Floor Plans & Sizes'
+          )}
         </section>
 
         <section
@@ -2930,6 +3081,32 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                   onSaveConfigAnalysis={async (configId, analysis) => {
                     const nextConfigs = liveFlatConfigs.map((cfg) =>
                       cfg.id === configId ? { ...cfg, layoutAnalysis: analysis } : cfg
+                    );
+                    setLiveFlatConfigs(nextConfigs);
+                    if (isAdmin && user) {
+                      await updatePropertyFlatConfigs(property.id, nextConfigs).catch(
+                        () => {}
+                      );
+                    }
+                  }}
+                  onSaveScannedCarpetRooms={async (
+                    configId,
+                    carpetAreaSqFt,
+                    rooms,
+                    source
+                  ) => {
+                    const nextConfigs = liveFlatConfigs.map((cfg) =>
+                      cfg.id === configId
+                        ? {
+                            ...cfg,
+                            carpetAreaSqFt:
+                              carpetAreaSqFt > 0
+                                ? carpetAreaSqFt
+                                : cfg.carpetAreaSqFt,
+                            carpetAreaRooms: rooms,
+                            carpetAreaSource: source,
+                          }
+                        : cfg
                     );
                     setLiveFlatConfigs(nextConfigs);
                     if (isAdmin && user) {
@@ -3053,6 +3230,12 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                   </div>
                 )}
           </div>
+
+          {renderSectionTransitionFooter(
+            'Floor Plans & Unit Layouts',
+            'specifications',
+            'Building Specifications'
+          )}
         </section>
 
         <section
@@ -3080,6 +3263,12 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
               </div>
             )}
           </div>
+
+          {renderSectionTransitionFooter(
+            'Building Specifications',
+            'units',
+            'Live Units & Availability'
+          )}
         </section>
 
         <section
@@ -3124,6 +3313,12 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
               Loading live unit availability &amp; inventory grid...
             </div>
           )}
+
+          {renderSectionTransitionFooter(
+            'Live Units Inventory',
+            'timeline',
+            'Construction Progress'
+          )}
         </section>
 
         <section
@@ -3134,6 +3329,12 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
           className="w-full bg-white border border-slate-200 rounded-xl p-5 sm:p-8 space-y-6 scroll-mt-[170px] md:scroll-mt-[126px]"
         >
           <ConstructionProgressTab property={effectiveProperty} />
+
+          {renderSectionTransitionFooter(
+            'Construction Progress',
+            'cost_sheet',
+            'Cost Sheet & Payment Breakdown'
+          )}
         </section>
 
         <section
@@ -3326,7 +3527,10 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                           Close list
                         </button>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                      <div
+                        onWheel={handleScrollChaining}
+                        className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 max-h-72 overscroll-auto ${SUB_SCROLLER_CLASS}`}
+                      >
                         {filteredCostSheetUnits
                           .filter((u) => u.status === 'available')
                           .slice(0, 60)
@@ -3806,6 +4010,12 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                 </>
                 )}
           </div>
+
+          {renderSectionTransitionFooter(
+            'Cost Sheet & Payment Breakdown',
+            'mortgage',
+            'Mortgage & Home Loan Calculator'
+          )}
         </section>
 
         <section
@@ -3820,6 +4030,12 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
             selectedConfig={selectedFlatConfig}
             onSelectConfig={setSelectedConfigId}
           />
+
+          {renderSectionTransitionFooter(
+            'Mortgage Calculator',
+            'intelligence',
+            'Granular Market Intelligence'
+          )}
         </section>
 
         <section
@@ -4082,6 +4298,12 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                   </div>
                 )}
           </div>
+
+          {renderSectionTransitionFooter(
+            'Granular Market Intelligence',
+            'rera_docs',
+            'RERA Approvals & Documents'
+          )}
         </section>
 
         <section
@@ -4136,6 +4358,12 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
               </div>
             )}
           </div>
+
+          {renderSectionTransitionFooter(
+            'RERA & Official Documents',
+            'location',
+            'Location Highlights & Map'
+          )}
         </section>
 
         <section
@@ -4231,15 +4459,16 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                         aria-hidden="true"
                         className="pointer-events-none absolute inset-0 shadow-[inset_0_0_80px_rgba(15,23,42,0.18)] z-[1]"
                       />
-                      <div className="pointer-events-none absolute top-3 right-3 z-10 px-3 py-1.5 rounded-full bg-slate-950/85 backdrop-blur-sm text-white text-[11px] font-medium shadow-md border border-slate-800 flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
-                        <span>Property Highlighted · Surroundings Subdued</span>
+                      <div className="pointer-events-none absolute top-2.5 right-2.5 z-10 px-2.5 py-1 rounded-full bg-slate-950/80 backdrop-blur-sm text-white text-[10px] font-medium shadow-sm border border-slate-800 flex items-center gap-1">
+                        <Sparkles className="w-3 h-3 text-amber-300 fill-amber-300" />
+                        <span>Spotlight</span>
                       </div>
                       <GoogleMapView
                         mapId="DEMO_MAP_ID"
                         defaultCenter={{ lat: property.lat, lng: property.lng }}
                         defaultZoom={14}
                         gestureHandling="cooperative"
+                        clickableIcons={false}
                         internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
                         style={{ width: '100%', height: '100%' }}
                       >
@@ -4248,23 +4477,23 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
                             {/* Radiant pulsing beacon wave halo */}
                             <div
                               aria-hidden="true"
-                              className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-16 h-16 rounded-full property-beacon-wave-active bg-teal-500/40 ring-2 ring-teal-400"
+                              className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full property-beacon-wave-active bg-teal-500/35 ring-1 ring-teal-400"
                             />
                             {/* High-contrast luxury beacon pin */}
-                            <div className="relative px-3 py-1.5 rounded-full bg-slate-950 text-white border-2 border-amber-400 ring-4 ring-amber-400/40 shadow-[0_12px_28px_rgba(15,23,42,0.65)] flex items-center gap-2 whitespace-nowrap">
-                              <Building2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                            <div className="relative px-2.5 py-1 rounded-full bg-slate-950 text-white border-[1.5px] border-amber-400 ring-2 ring-amber-400/40 shadow-[0_8px_20px_rgba(15,23,42,0.55)] flex items-center gap-1.5 whitespace-nowrap">
+                              <Building2 className="w-3 h-3 text-amber-300 shrink-0" />
                               <div className="flex flex-col text-left">
-                                <span className="font-semibold text-xs text-white leading-tight">
+                                <span className="font-semibold text-[11px] text-white leading-tight">
                                   {property.title}
                                 </span>
-                                <span className="text-[10px] text-amber-300 font-mono-nums leading-tight">
+                                <span className="text-[9.5px] text-amber-300 font-mono-nums leading-tight">
                                   {property.locality} · {property.priceDisplay}
                                 </span>
                               </div>
                             </div>
                             <div
                               aria-hidden="true"
-                              className="w-2.5 h-2.5 rotate-45 -mt-1.5 bg-slate-950 border-r-2 border-b-2 border-amber-400"
+                              className="w-2 h-2 rotate-45 -mt-1 bg-slate-950 border-r-[1.5px] border-b-[1.5px] border-amber-400"
                             />
                           </div>
                         </AdvancedMarker>

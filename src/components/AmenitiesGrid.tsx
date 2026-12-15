@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AmenityCategoryKey, CategorizedAmenities } from '../types/property';
 import { resolveCategorizedAmenities } from '../utils/amenitiesAndSpecs';
+import { handleScrollChaining, SUB_SCROLLER_CLASS } from '../utils/scrollChaining';
 import { AmenityIcon } from './AmenityIcon';
 
 interface AmenitiesGridProps {
@@ -111,7 +112,10 @@ export const AmenitiesGrid: React.FC<AmenitiesGridProps> = ({
       )}
 
       {/* Categorized amenity sections */}
-      <div className="space-y-5">
+      <div
+        onWheel={handleScrollChaining}
+        className={`space-y-5 max-h-[380px] sm:max-h-[440px] overscroll-auto ${SUB_SCROLLER_CLASS}`}
+      >
         {renderedGroups.map((group) => (
           <div key={group.meta.key} className="space-y-2.5">
             <div className="flex items-baseline justify-between gap-2 border-b border-slate-100 pb-1.5">
@@ -144,7 +148,7 @@ export const AmenitiesGrid: React.FC<AmenitiesGridProps> = ({
       </div>
 
       {selectedCategory === 'all' && totalCount > collapsedLimit + 2 && (
-        <div className="pt-1">
+        <div className="pt-1 flex items-center justify-between text-xs text-slate-500">
           <button
             type="button"
             onClick={() => setExpanded((prev) => !prev)}
@@ -154,6 +158,9 @@ export const AmenitiesGrid: React.FC<AmenitiesGridProps> = ({
               ? 'Show Fewer Amenities'
               : `Show All ${totalCount} Amenities (+${hiddenCount} more)`}
           </button>
+          <span className="text-[11px] text-slate-400">
+            Scroll inside to browse all {totalCount} amenities
+          </span>
         </div>
       )}
     </div>

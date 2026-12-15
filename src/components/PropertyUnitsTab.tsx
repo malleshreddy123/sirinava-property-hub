@@ -26,9 +26,12 @@ import {
   YAxis,
 } from 'recharts';
 import { useUnitInventorySync } from '../hooks/useUnitInventorySync';
+import { handleScrollChaining, SUB_SCROLLER_CLASS } from '../utils/scrollChaining';
 import {
   collectFloorPlanImagesForConfig,
+  computeRoomAreaBreakdown,
   formatCarpetEfficiency,
+  resolveEffectiveCarpetAreaSqFt,
 } from '../utils/carpetAreaCalculator';
 import {
   ActiveSearchUnitCriteria,
@@ -330,24 +333,35 @@ export const PropertyUnitsTab: React.FC<PropertyUnitsTabProps> = ({
     return towerSpecByBlock.get(selectedUnit.blockName.trim().toLowerCase());
   }, [selectedUnit, towerSpecByBlock]);
 
-  const resolvedUnitCarpetArea = useMemo(() => {
-    if (!selectedUnit) return 0;
-    if (selectedUnit.plotSizeSqYards) {
-      return selectedUnit.plotSizeSqYards * 9;
-    }
-    if (selectedUnitConfig && selectedUnitConfig.carpetAreaSqFt > 0) {
-      return selectedUnitConfig.carpetAreaSqFt;
-    }
-    if (selectedUnit.carpetAreaSqFt && selectedUnit.carpetAreaSqFt > 0) {
-      return selectedUnit.carpetAreaSqFt;
-    }
-    return Math.round(selectedUnit.areaSqFt * 0.72);
-  }, [selectedUnit, selectedUnitConfig]);
-
   const selectedUnitCarpetRooms =
     selectedUnitConfig?.carpetAreaRooms || selectedUnit?.carpetAreaRooms || [];
   const selectedUnitCarpetSource =
     selectedUnitConfig?.carpetAreaSource || selectedUnit?.carpetAreaSource;
+
+  const resolvedUnitCarpetArea = useMemo(() => {
+    if (!selectedUnit) return 0;
+    return resolveEffectiveCarpetAreaSqFt({
+      carpetAreaSqFt:
+        selectedUnitConfig && selectedUnitConfig.carpetAreaSqFt > 0
+          ? selectedUnitConfig.carpetAreaSqFt
+          : selectedUnit.carpetAreaSqFt,
+      carpetAreaRooms: selectedUnitCarpetRooms,
+      superBuiltUpSqFt:
+        selectedUnitConfig?.superBuiltUpSqFt || selectedUnit.areaSqFt,
+      plotSizeSqYards: selectedUnit.plotSizeSqYards,
+      propertyType: liveProperty.propertyType,
+    });
+  }, [
+    selectedUnit,
+    selectedUnitConfig,
+    selectedUnitCarpetRooms,
+    liveProperty.propertyType,
+  ]);
+
+  const selectedUnitRoomBreakdown = useMemo(
+    () => computeRoomAreaBreakdown(selectedUnitCarpetRooms),
+    [selectedUnitCarpetRooms]
+  );
   const selectedUnitFloorPlanUrls = useMemo(() => {
     if (!selectedUnitConfig) return [];
     return collectFloorPlanImagesForConfig(
@@ -1027,7 +1041,10 @@ export const PropertyUnitsTab: React.FC<PropertyUnitsTabProps> = ({
               </button>
             </div>
           ) : (
-            <div className="space-y-4 max-h-[380px] overflow-y-auto pr-1">
+            <div
+              onWheel={handleScrollChaining}
+              className={`space-y-4 max-h-[460px] overscroll-auto ${SUB_SCROLLER_CLASS}`}
+            >
               {groupedByBlockAndFloor.map((block) => {
                 const blockSummary = inventory.blocks.find(
                   (b) => b.blockName === block.blockName
@@ -1334,13 +1351,21 @@ export const PropertyUnitsTab: React.FC<PropertyUnitsTabProps> = ({
 
           {showCarpetBreakdown && selectedUnitCarpetRooms.length > 0 && (
             <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-              <div className="px-3 py-2 bg-slate-100/80 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div className="px-3 py-2 bg-slate-100/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-slate-800 flex items-center gap-1.5">
                   <Ruler className="w-3 h-3 text-teal-700" />
                   Floor Plan Carpet Area Breakdown ({selectedUnit.configLabel})
                 </span>
                 <span className="font-mono-nums text-[11px] font-bold text-teal-800">
                   Total: {resolvedUnitCarpetArea.toLocaleString()} sq.ft.
+                  {selectedUnitRoomBreakdown.balconySqFt +
+                    selectedUnitRoomBreakdown.utilitySqFt >
+                  0
+                    ? ` (incl. ${(
+                        selectedUnitRoomBreakdown.balconySqFt +
+                        selectedUnitRoomBreakdown.utilitySqFt
+                      ).toLocaleString()} sq.ft. Utility & Balconies)`
+                    : ''}
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:gap-px bg-slate-100 text-[11px]">

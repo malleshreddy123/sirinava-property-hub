@@ -15,6 +15,7 @@ import {
   readCachedNews,
 } from '../services/newsService';
 import { NewsTopicFilter, RealEstateNewsItem } from '../types/news';
+import { fuzzyMatchesQuery } from '../utils/fuzzySearch';
 
 interface RealEstateNewsViewProps {
   initialTopic?: NewsTopicFilter;
@@ -112,14 +113,13 @@ export const RealEstateNewsView: React.FC<RealEstateNewsViewProps> = ({
   }, [topic, loadNews]);
 
   const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     if (!q) return items;
-    return items.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        item.sourceName.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q) ||
-        item.summary.toLowerCase().includes(q)
+    return items.filter((item) =>
+      fuzzyMatchesQuery(
+        q,
+        `${item.title} ${item.sourceName} ${item.category} ${item.summary}`
+      )
     );
   }, [items, searchQuery]);
 
@@ -174,6 +174,10 @@ export const RealEstateNewsView: React.FC<RealEstateNewsViewProps> = ({
             <input
               type="text"
               value={searchQuery}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter headlines or publications..."
               className="w-full h-9 pl-8 pr-7 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-teal-700"

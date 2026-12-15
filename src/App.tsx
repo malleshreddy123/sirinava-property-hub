@@ -3,8 +3,9 @@ import { APIProvider } from '@vis.gl/react-google-maps';
 import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   AlertTriangle,
-  BarChart3,
+  Bell,
   BellRing,
+  Bookmark,
   Building2,
   ChevronRight,
   Compass,
@@ -14,10 +15,12 @@ import {
   MapPin,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   WifiOff,
   X,
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
+import { AskAiSearchView } from './components/AskAiSearchView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HybridMatchPanel } from './components/HybridMatchPanel';
 import { IdealHomeAiSearchCard } from './components/IdealHomeAiSearchCard';
@@ -62,7 +65,6 @@ import {
   updatePriceAlert,
 } from './services/propertyService';
 import {
-  HybridMatchedUnit,
   HybridSearchResult,
   PaymentPlanOption,
   PriceAlertNotification,
@@ -74,7 +76,6 @@ import {
 } from './types/property';
 import {
   buildActiveSearchUnitCriteria,
-  loadMatchingUnitsForProject,
   runHybridPropertyAndUnitSearch,
 } from './utils/hybridSearch';
 import {
@@ -246,6 +247,8 @@ const SirinavaWorkspace: React.FC = () => {
   const [hybridSearchLoading, setHybridSearchLoading] = useState(false);
   const [hybridSearchError, setHybridSearchError] = useState<string | null>(null);
   const hybridSearchRequestSeqRef = useRef(0);
+  const [isAskAiOpen, setIsAskAiOpen] = useState(false);
+  const [askAiInitialQuery, setAskAiInitialQuery] = useState('');
   const [propertyInitialFocus, setPropertyInitialFocus] = useState<{
     tab?: 'units' | 'elevations';
     unitId?: string;
@@ -441,29 +444,6 @@ const SirinavaWorkspace: React.FC = () => {
       const parsed = parseSeoRoute(window.location.pathname, window.location.search);
       if (parsed.mode === 'microsite') {
         window.history.pushState({}, '', '/');
-      }
-    }
-  }, []);
-
-  const openMatchedUnitInPropertyPage = useCallback((match: HybridMatchedUnit) => {
-    setIsCompareOpen(false);
-    setMicrositeProperty(null);
-    setRecentlyViewedIds(recordNavigationHistory(match.property.id));
-    setPropertyInitialFocus({
-      tab: 'units',
-      unitId: match.unit.id,
-      sellerType: match.unit.sellerType,
-      paymentPlan: match.unit.paymentPlans?.[0],
-    });
-    setSelectedProperty(match.property);
-    if (typeof window !== 'undefined') {
-      const targetPath = getCanonicalProjectPath(match.property.id);
-      if (window.location.pathname !== targetPath || window.location.search) {
-        window.history.pushState(
-          { propertyId: match.property.id },
-          '',
-          targetPath
-        );
       }
     }
   }, []);
@@ -851,6 +831,24 @@ const SirinavaWorkspace: React.FC = () => {
     } else if (section === 'explore' && (viewMode === 'map' || viewMode === 'areas')) {
       setViewMode('split');
     }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const handleTopViewModeChange = (mode: ExplorerViewMode) => {
+    closePropertyPage();
+    closeMicrositePage();
+    closeLocalityGuide();
+    closeTaxonomyHub();
+    setActiveArticleSlug(null);
+    setViewMode(mode);
+    if (activeSection !== 'saved') {
+      setActiveSection('explore');
+      if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+        window.history.pushState({ section: 'explore' }, '', '/');
+      }
+    }
   };
 
   const handleToggleSave = async (property: PropertyRecord) => {
@@ -945,6 +943,11 @@ const SirinavaWorkspace: React.FC = () => {
     setHybridSearchLoading(false);
   }, []);
 
+  const handleOpenAskAi = useCallback((initialQuery = '') => {
+    setAskAiInitialQuery(initialQuery.trim());
+    setIsAskAiOpen(true);
+  }, []);
+
   const handleRunHybridSearch = useCallback(
     async (rawQuery: string) => {
       const trimmed = rawQuery.trim();
@@ -1006,88 +1009,6 @@ const SirinavaWorkspace: React.FC = () => {
       }
     },
     [baseList, filters.city, activeSection, viewMode]
-  );
-
-  const handleSelectHybridProjectForUnits = useCallback(
-    async (property: PropertyRecord) => {
-      if (!hybridSearchResult) return;
-      setHighlightedPropertyId(property.id);
-
-      if (
-        Object.prototype.hasOwnProperty.call(
-          hybridSearchResult.loadedUnitsByPropertyId,
-          property.id
-        )
-      ) {
-        setHybridSearchResult((prev) =>
-          prev
-            ? {
-                ...prev,
-                selectedProjectId: property.id,
-                loadingProjectUnitsId: null,
-                matchedUnits: prev.loadedUnitsByPropertyId[property.id] || [],
-              }
-            : null
-        );
-        return;
-      }
-
-      const searchStamp = hybridSearchResult.executedAtMs;
-      const parsedSnapshot = hybridSearchResult.parsed;
-      setHybridSearchResult((prev) =>
-        prev
-          ? {
-              ...prev,
-              selectedProjectId: property.id,
-              loadingProjectUnitsId: property.id,
-            }
-          : null
-      );
-
-      try {
-        const loaded = await loadMatchingUnitsForProject({
-          property,
-          parsed: parsedSnapshot,
-          isAdmin,
-        });
-        setHybridSearchResult((prev) => {
-          if (!prev || prev.executedAtMs !== searchStamp) return prev;
-          return {
-            ...prev,
-            loadingProjectUnitsId:
-              prev.loadingProjectUnitsId === property.id
-                ? null
-                : prev.loadingProjectUnitsId,
-            loadedUnitsByPropertyId: {
-              ...prev.loadedUnitsByPropertyId,
-              [property.id]: loaded.matchedUnits,
-            },
-            matchedUnitCountsByPropertyId: {
-              ...prev.matchedUnitCountsByPropertyId,
-              [property.id]: loaded.matchedUnits.length,
-            },
-            matchedUnits:
-              prev.selectedProjectId === property.id
-                ? loaded.matchedUnits
-                : prev.matchedUnits,
-            scannedUnitsTotal: prev.scannedUnitsTotal + loaded.scannedUnitsTotal,
-          };
-        });
-      } catch {
-        setHybridSearchResult((prev) =>
-          prev && prev.executedAtMs === searchStamp
-            ? {
-                ...prev,
-                loadingProjectUnitsId:
-                  prev.loadingProjectUnitsId === property.id
-                    ? null
-                    : prev.loadingProjectUnitsId,
-              }
-            : prev
-        );
-      }
-    },
-    [hybridSearchResult, isAdmin]
   );
 
   const suppressAutoRecordRef = useRef(true);
@@ -1438,7 +1359,6 @@ const SirinavaWorkspace: React.FC = () => {
 
   const [lastNonMapView, setLastNonMapView] =
     useState<Exclude<ExplorerViewMode, 'map'>>('split');
-  const [mapKokapetOnly, setMapKokapetOnly] = useState(false);
 
   useEffect(() => {
     if (viewMode !== 'map') {
@@ -1449,12 +1369,6 @@ const SirinavaWorkspace: React.FC = () => {
   useEffect(() => {
     setMapBoundsIds(null);
   }, [effectiveViewMode]);
-
-  useEffect(() => {
-    if (filters.query.trim().toLowerCase() !== 'kokapet') {
-      setMapKokapetOnly(false);
-    }
-  }, [filters.query]);
 
   const splitVisibleProperties = useMemo(() => {
     if (!mapBoundsIds) return filteredProperties;
@@ -1487,19 +1401,7 @@ const SirinavaWorkspace: React.FC = () => {
     return filterAndSortProperties(baseList, { ...filters, query: '' });
   }, [baseList, filters, filteredProperties, hybridSearchResult]);
 
-  const isDefaultKokapetNarrowed =
-    !hybridSearchResult &&
-    filters.query.trim().toLowerCase() === 'kokapet' &&
-    cityWithoutQueryProperties.length > filteredProperties.length;
-
-  const isMapShowingBroadCity =
-    effectiveViewMode === 'map' &&
-    isDefaultKokapetNarrowed &&
-    !mapKokapetOnly;
-
-  const mapViewProperties = isMapShowingBroadCity
-    ? cityWithoutQueryProperties
-    : filteredProperties;
+  const mapViewProperties = filteredProperties;
 
   const hasAnyBehaviorSignal =
     recentlyViewedIds.length > 0 ||
@@ -1791,7 +1693,7 @@ const SirinavaWorkspace: React.FC = () => {
 
   return (
     <div
-      className={`min-h-screen flex flex-col bg-[#F8F9FA] text-slate-900 ${
+      className={`min-h-screen flex flex-col bg-[#F7F8FA] text-slate-900 ${
         isFullViewportExplorer && !selectedProperty
           ? 'lg:h-screen lg:overflow-hidden'
           : ''
@@ -1817,8 +1719,16 @@ const SirinavaWorkspace: React.FC = () => {
       <Navbar
         activeSection={activeSection}
         onNavigate={handleNavigate}
-        savedCount={savedIds.length}
-        alertUnreadCount={unreadNotifications.length}
+        viewMode={effectiveViewMode}
+        isExplorerView={
+          !selectedProperty &&
+          !activeLocalityGuide &&
+          !activeTaxonomyHub &&
+          (activeSection === 'explore' ||
+            activeSection === 'map' ||
+            activeSection === 'saved')
+        }
+        onViewModeChange={handleTopViewModeChange}
       />
 
       {authError && (
@@ -2186,8 +2096,7 @@ const SirinavaWorkspace: React.FC = () => {
             onOpenLocalitySlug={openLocalityGuide}
             onExploreOnMap={handleExploreArea}
             onAskAiSearch={(suggestedQuery) => {
-              closeLocalityGuide();
-              void handleRunHybridSearch(suggestedQuery);
+              handleOpenAskAi(suggestedQuery);
             }}
             onSelectProperty={openPropertyPage}
             onOpenWebsite={openMicrositePage}
@@ -2217,47 +2126,6 @@ const SirinavaWorkspace: React.FC = () => {
                       : 'Architectural Property Explorer'}
                   </h1>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveSection('areas');
-                      setViewMode('areas');
-                    }}
-                    className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                      effectiveViewMode === 'areas'
-                        ? 'bg-slate-900 border-slate-900 text-white'
-                        : 'text-slate-800 bg-white border-slate-200 hover:border-teal-700 hover:text-teal-800'
-                    }`}
-                  >
-                    <Compass className="w-4 h-4 text-[#E07A48]" />
-                    Top Areas
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTrendsSubView('intelligence');
-                      handleNavigate('trends');
-                    }}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 hover:border-teal-700 hover:text-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <BarChart3 className="w-4 h-4 text-teal-700" />
-                    Granular Intelligence
-                  </button>
-
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => handleNavigate('admin')}
-                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <ShieldCheck className="w-4 h-4" />
-                      Open Admin Studio
-                    </button>
-                  )}
-                </div>
               </div>
             </section>
           )}
@@ -2277,15 +2145,6 @@ const SirinavaWorkspace: React.FC = () => {
               setMapJumpTarget(null);
               setMapFocusTarget(null);
               setMapBoundsIds(null);
-            }}
-            viewMode={effectiveViewMode}
-            onViewModeChange={(mode) => {
-              setViewMode(mode);
-              if (mode === 'areas') {
-                setActiveSection('areas');
-              } else if ((activeSection === 'map' || activeSection === 'areas') && mode !== 'map') {
-                setActiveSection('explore');
-              }
             }}
             availableCities={availableCities}
             properties={baseList}
@@ -2307,6 +2166,7 @@ const SirinavaWorkspace: React.FC = () => {
             onCommitSearch={handleCommitSearch}
             onOpenCreateAlert={() => setIsCreateAlertOpen(true)}
             onRunHybridSearch={(q) => void handleRunHybridSearch(q)}
+            onOpenAskAi={handleOpenAskAi}
             hybridSearchLoading={hybridSearchLoading}
             isHybridMatchActive={Boolean(hybridSearchResult)}
             onClearHybridSearch={handleClearHybridSearch}
@@ -2318,11 +2178,6 @@ const SirinavaWorkspace: React.FC = () => {
             matchedProperties={filteredProperties}
             loading={hybridSearchLoading}
             error={hybridSearchError}
-            onSelectProjectForUnits={(prop) =>
-              void handleSelectHybridProjectForUnits(prop)
-            }
-            onInspectProject={openPropertyPage}
-            onSelectMatchedUnit={openMatchedUnitInPropertyPage}
             onClear={() => {
               handleClearHybridSearch();
               suppressAutoRecordRef.current = true;
@@ -2367,24 +2222,6 @@ const SirinavaWorkspace: React.FC = () => {
                   className="w-full h-full min-h-[520px]"
                   fullBleed
                 />
-                {isDefaultKokapetNarrowed && mapViewProperties.length > 0 && (
-                  <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-2.5 bg-white/95 backdrop-blur-sm border border-slate-200 rounded-full shadow-lg px-3.5 py-1.5 max-w-[calc(100%-2rem)]">
-                    <span className="text-xs text-slate-700 whitespace-nowrap">
-                      {isMapShowingBroadCity
-                        ? `Showing all ${cityWithoutQueryProperties.length} ${filters.city !== 'all' ? filters.city : ''} properties`
-                        : `Filtered to Kokapet (${filteredProperties.length})`}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setMapKokapetOnly((prev) => !prev)}
-                      className="px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-full transition-colors whitespace-nowrap"
-                    >
-                      {isMapShowingBroadCity
-                        ? `Only Kokapet (${filteredProperties.length})`
-                        : `Show all ${cityWithoutQueryProperties.length}`}
-                    </button>
-                  </div>
-                )}
                 {mapViewProperties.length === 0 && (
                   <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 w-[calc(100%-2rem)] max-w-lg bg-white/95 backdrop-blur-sm border border-slate-200 rounded-xl shadow-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -2410,7 +2247,7 @@ const SirinavaWorkspace: React.FC = () => {
                       <p className="text-[11px] text-slate-500">
                         {properties.length === 0 && propsError
                           ? propsError.message
-                          : 'Centered on Kokapet, Hyderabad · Adjust filters or view all listings.'}
+                          : 'Adjust filters or view all available listings.'}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -2608,6 +2445,7 @@ const SirinavaWorkspace: React.FC = () => {
                     initialQuery={filters.query}
                     loading={hybridSearchLoading}
                     onSearch={(q) => void handleRunHybridSearch(q)}
+                    onOpenAskAi={handleOpenAskAi}
                   />
                 </div>
                 <PortalDirectoryFooter
@@ -2716,10 +2554,10 @@ const SirinavaWorkspace: React.FC = () => {
               /* Full-Viewport Split Workspace: Compact Scrollable Left List + Fixed Interactive Map */
               <div className="w-full flex-1 flex flex-col lg:flex-row lg:min-h-0 lg:h-full lg:overflow-hidden">
                 {/* Left Sidebar List — strictly scrollable only here */}
-                <aside className="w-full max-h-[52vh] lg:max-h-none lg:w-[440px] xl:w-[480px] shrink-0 bg-[#F8F9FA] border-r border-slate-200 flex flex-col min-h-0 lg:h-full lg:overflow-hidden">
-                  <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-                    <p className="text-xs text-slate-600 tabular-nums">
-                      <span className="font-semibold text-slate-950">
+                <aside className="w-full max-h-[48vh] lg:max-h-none lg:w-[408px] xl:w-[448px] shrink-0 bg-[#F7F8FA] border-r border-slate-200/85 flex flex-col min-h-0 lg:h-full lg:overflow-hidden">
+                  <div className="px-4 py-3 bg-white/95 border-b border-slate-200/85 flex items-center justify-between gap-2 shrink-0">
+                    <p className="text-[13px] text-slate-600 tabular-nums">
+                      <span className="font-display font-semibold text-slate-950">
                         {splitVisibleProperties.length}
                       </span>{' '}
                       {splitVisibleProperties.length === 1 ? 'project' : 'projects'} in this area
@@ -2727,16 +2565,16 @@ const SirinavaWorkspace: React.FC = () => {
                         <span> of {filteredProperties.length} matching</span>
                       )}
                     </p>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => {
                           setActiveSection('areas');
                           setViewMode('areas');
                         }}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:text-teal-900 whitespace-nowrap"
+                        className="inline-flex items-center gap-1 text-[13px] font-semibold text-teal-700 hover:text-teal-900 whitespace-nowrap"
                       >
-                        <Compass className="w-3.5 h-3.5 text-[#E07A48]" />
+                        <Compass className="w-3.5 h-3.5 text-teal-700" />
                         Top Areas
                       </button>
                       {mapJumpTarget && (
@@ -2785,7 +2623,7 @@ const SirinavaWorkspace: React.FC = () => {
                       </div>
                     )}
 
-                  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-2.5">
+                  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-3">
                     {filteredProperties.length === 0 ? (
                       <div className="bg-white border border-slate-200 rounded-xl p-6 text-center my-4">
                         <Building2 className="w-7 h-7 text-slate-300 mx-auto mb-2" />
@@ -2963,9 +2801,9 @@ const SirinavaWorkspace: React.FC = () => {
                           setFilters({ ...filters, query: '' });
                           setMapBoundsIds(null);
                         }}
-                        className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 text-xs font-semibold text-teal-900 bg-white/95 hover:bg-teal-50 border border-teal-200 rounded-full shadow-md transition-colors whitespace-nowrap"
+                        className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 text-[11px] font-semibold text-teal-900 bg-white/95 hover:bg-teal-50 border border-teal-200 rounded-full shadow-md transition-colors whitespace-nowrap"
                       >
-                        Show all {cityWithoutQueryProperties.length} {filters.city !== 'all' ? filters.city : ''} properties on map
+                        Show all {cityWithoutQueryProperties.length} {filters.city !== 'all' ? filters.city : ''} properties
                       </button>
                     )}
                 </div>
@@ -3138,10 +2976,28 @@ const SirinavaWorkspace: React.FC = () => {
         />
       )}
 
+      {isAskAiOpen && !liveMicrositeProperty && (
+        <div className={selectedProperty || isCompareOpen ? 'hidden' : ''}>
+          <AskAiSearchView
+            properties={properties}
+            availableCities={availableCities}
+            initialQuery={askAiInitialQuery}
+            initialCity={filters.city}
+            compareIds={compareIds}
+            maxCompare={MAX_COMPARE}
+            onToggleCompare={handleToggleCompare}
+            onSelectProperty={openPropertyPage}
+            onBack={() => setIsAskAiOpen(false)}
+            onConsumeInitialQuery={() => setAskAiInitialQuery('')}
+          />
+        </div>
+      )}
+
       {activeSection !== 'admin' &&
         activeSection !== 'marketing' &&
         !selectedProperty &&
-        !micrositeProperty && (
+        !micrositeProperty &&
+        !isAskAiOpen && (
           <PropertyChatbotWidget
             properties={properties}
             activeCity={filters.city}
@@ -3158,16 +3014,101 @@ const SirinavaWorkspace: React.FC = () => {
           />
         )}
 
-      {(!isFullViewportExplorer || selectedProperty) && (
-        <footer className="border-t border-slate-200 bg-white mt-auto shrink-0">
-          <div className="max-w-[1440px] mx-auto px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+      <footer className="border-t border-slate-200 bg-white mt-auto shrink-0">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-5 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
+          <nav
+            aria-label="Workspace and Saved Utilities"
+            className="flex flex-wrap items-center gap-2 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => handleNavigate('saved')}
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeSection === 'saved' && !selectedProperty
+                  ? 'bg-teal-50 text-teal-900 font-semibold'
+                  : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100/80 border border-slate-200/80'
+              }`}
+            >
+              <Bookmark
+                className={`w-3.5 h-3.5 ${
+                  activeSection === 'saved' && !selectedProperty ? 'text-teal-700' : 'text-slate-500'
+                }`}
+              />
+              <span>Saved</span>
+              {savedIds.length > 0 && (
+                <span className="font-mono-nums tabular-nums text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700">
+                  {savedIds.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleNavigate('alerts')}
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeSection === 'alerts' && !selectedProperty
+                  ? 'bg-teal-50 text-teal-900 font-semibold'
+                  : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100/80 border border-slate-200/80'
+              }`}
+            >
+              <Bell
+                className={`w-3.5 h-3.5 ${
+                  activeSection === 'alerts' && !selectedProperty ? 'text-teal-700' : 'text-slate-500'
+                }`}
+              />
+              <span>Alerts</span>
+              {unreadNotifications.length > 0 && (
+                <span className="font-mono-nums tabular-nums text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-teal-700 text-white">
+                  {unreadNotifications.length}
+                </span>
+              )}
+            </button>
+
+            <span className="hidden sm:inline-block h-4 w-px bg-slate-200 mx-0.5" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => handleNavigate('marketing')}
+              title="AI Studio — Marketing & Creative Tools"
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeSection === 'marketing' && !selectedProperty
+                  ? 'bg-teal-50 text-teal-900 font-semibold'
+                  : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100/80 border border-slate-200/80'
+              }`}
+            >
+              <Sparkles
+                className={`w-3.5 h-3.5 ${
+                  activeSection === 'marketing' && !selectedProperty ? 'text-teal-700' : 'text-teal-600'
+                }`}
+              />
+              <span>AI Studio</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleNavigate('admin')}
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeSection === 'admin' && !selectedProperty
+                  ? 'bg-teal-50 text-teal-900 font-semibold'
+                  : 'text-slate-700 hover:text-slate-950 hover:bg-slate-100/80 border border-slate-200/80'
+              }`}
+            >
+              <ShieldCheck
+                className={`w-3.5 h-3.5 ${
+                  activeSection === 'admin' && !selectedProperty ? 'text-teal-700' : 'text-slate-500'
+                }`}
+              />
+              <span>Admin</span>
+            </button>
+          </nav>
+
+          <div className="flex flex-col sm:flex-row items-center sm:items-end md:items-center gap-1.5 sm:gap-3 text-slate-500 text-center sm:text-right">
             <span>Sirinava Estates · Building Your Future On Solid Surface</span>
-            <span>
-              Interactive mapping powered by Google Maps Platform
-            </span>
+            <span className="hidden sm:inline text-slate-300" aria-hidden="true">·</span>
+            <span>Interactive mapping powered by Google Maps Platform</span>
           </div>
-        </footer>
-      )}
+        </div>
+      </footer>
     </div>
   );
 };

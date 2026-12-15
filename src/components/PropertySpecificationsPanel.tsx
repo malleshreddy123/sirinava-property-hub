@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Layers } from 'lucide-react';
 import { PropertySpecificationItem } from '../types/property';
 import { sanitizeSpecificationsList } from '../utils/amenitiesAndSpecs';
+import { handleScrollChaining, SUB_SCROLLER_CLASS } from '../utils/scrollChaining';
 
 interface PropertySpecificationsPanelProps {
   specifications?: PropertySpecificationItem[];
@@ -40,7 +41,10 @@ export const PropertySpecificationsPanel: React.FC<PropertySpecificationsPanelPr
         </span>
       </div>
 
-      <dl className="divide-y divide-slate-200/75">
+      <dl
+        onWheel={handleScrollChaining}
+        className={`divide-y divide-slate-200/75 max-h-[380px] sm:max-h-[440px] overscroll-auto ${SUB_SCROLLER_CLASS}`}
+      >
         {visibleItems.map((spec, idx) => (
           <div key={`${spec.category}-${idx}`} className="py-2.5 first:pt-0 last:pb-0 space-y-1">
             <dt className="text-xs font-semibold text-[#0F2942]">{spec.category}</dt>
@@ -50,11 +54,11 @@ export const PropertySpecificationsPanel: React.FC<PropertySpecificationsPanelPr
       </dl>
 
       {hasOverflow && (
-        <div className="pt-2 border-t border-slate-200/80">
+        <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setExpanded((prev) => !prev)}
-            className="w-full py-2 px-3 text-xs font-semibold text-teal-800 bg-white border border-slate-200 hover:border-teal-700 rounded-lg transition-colors"
+            className="flex-1 py-2 px-3 text-xs font-semibold text-teal-800 bg-white border border-slate-200 hover:border-teal-700 rounded-lg transition-colors text-center"
           >
             {expanded
               ? 'Show Fewer Specifications'

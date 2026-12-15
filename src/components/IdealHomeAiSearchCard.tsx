@@ -12,6 +12,7 @@ interface IdealHomeAiSearchCardProps {
   initialQuery?: string;
   loading?: boolean;
   onSearch: (query: string) => void;
+  onOpenAskAi?: (query?: string) => void;
   onClose?: () => void;
   compact?: boolean;
 }
@@ -20,6 +21,7 @@ export const IdealHomeAiSearchCard: React.FC<IdealHomeAiSearchCardProps> = ({
   initialQuery = '',
   loading = false,
   onSearch,
+  onOpenAskAi,
   onClose,
   compact = false,
 }) => {
@@ -60,16 +62,28 @@ export const IdealHomeAiSearchCard: React.FC<IdealHomeAiSearchCardProps> = ({
           </p>
         </div>
 
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close AI Home Finder"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-100 transition-colors shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        )}
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenAskAi && (
+            <button
+              type="button"
+              onClick={() => onOpenAskAi(promptText.trim())}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-teal-700" />
+              <span>Ask AI Chat</span>
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close AI Home Finder"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 hover:bg-slate-100 transition-colors shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-3">
@@ -77,6 +91,9 @@ export const IdealHomeAiSearchCard: React.FC<IdealHomeAiSearchCardProps> = ({
           <textarea
             rows={compact ? 2 : 3}
             value={promptText}
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
             onChange={(e) => setPromptText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {

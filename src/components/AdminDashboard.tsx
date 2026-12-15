@@ -296,7 +296,7 @@ function createBlankDraft(): Omit<
     reraId: '',
     description: '',
     address: '',
-    locality: 'Kokapet',
+    locality: '',
     city: 'Hyderabad',
     lat: 17.3924,
     lng: 78.3324,
@@ -747,9 +747,7 @@ function buildPropertyDraftFromParsed(
       reraId: parsed.reraId || '',
       description: parsed.description || '',
       address: parsed.address || '',
-      locality:
-        parsed.locality ||
-        (parsed.city && parsed.city.toLowerCase() !== 'hyderabad' ? '' : 'Kokapet'),
+      locality: parsed.locality || '',
       city: parsed.city || 'Hyderabad',
       lat: Number(parsed.approximateLat) || 17.3924,
       lng: Number(parsed.approximateLng) || 78.3324,
@@ -1476,8 +1474,10 @@ export const AdminDashboard: React.FC<{
   };
 
   const handleSaveProperty = async (targetStatus: PublishStatus) => {
-    if (!draft.title.trim() || !draft.address.trim()) {
-      setParseError('Property title and address are required before saving.');
+    if (!draft.title.trim() || !draft.address.trim() || !draft.locality.trim()) {
+      setParseError(
+        'Property title, address, and locality are required before saving.'
+      );
       return;
     }
 

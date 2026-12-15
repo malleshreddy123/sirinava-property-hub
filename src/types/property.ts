@@ -257,6 +257,14 @@ export interface CarpetAreaRoom {
   room: string;
   dimensions: string;
   areaSqFt: number;
+  /** Optional normalized (0..1000) bounding box on the Exact Drawing floor plan image. */
+  bounds?: NormalizedLayoutBox;
+  /** Which wall of this room contains its primary doorway on the drawing. */
+  doorSide?: 'top' | 'right' | 'bottom' | 'left' | 'none';
+  /** Which wall of this room contains an exterior window or balcony glazing on the drawing. */
+  windowSide?: 'top' | 'right' | 'bottom' | 'left' | 'none';
+  /** True if this room contains the unit's main entrance door from the common corridor. */
+  isMainEntrance?: boolean;
 }
 
 export type FloorPlanAnalysisCategory =

@@ -28,6 +28,7 @@ import {
 } from '../data/editorialContent';
 import { getCanonicalLocalityPath } from '../data/localityGuides';
 import { getCanonicalCategoryPath } from '../data/portalTaxonomy';
+import { fuzzyMatchesQuery } from '../utils/fuzzySearch';
 import { getCanonicalProjectPath } from '../utils/seoMeta';
 import { getSanitizedPropertyMetrics } from '../utils/propertyMetrics';
 
@@ -95,18 +96,15 @@ export const InsightsHubView: React.FC<InsightsHubViewProps> = ({
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
 
   const filteredArticles = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     return EDITORIAL_ARTICLES.filter((article) => {
       if (selectedPillar !== 'all' && article.pillar !== selectedPillar) {
         return false;
       }
       if (!q) return true;
-      return (
-        article.title.toLowerCase().includes(q) ||
-        article.subtitle.toLowerCase().includes(q) ||
-        article.pillarLabel.toLowerCase().includes(q) ||
-        article.targetKeyword.toLowerCase().includes(q) ||
-        article.city.toLowerCase().includes(q)
+      return fuzzyMatchesQuery(
+        q,
+        `${article.title} ${article.subtitle} ${article.pillarLabel} ${article.targetKeyword} ${article.city}`
       );
     });
   }, [selectedPillar, searchQuery]);
@@ -651,6 +649,10 @@ export const InsightsHubView: React.FC<InsightsHubViewProps> = ({
             <input
               type="text"
               value={searchQuery}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              autoComplete="off"
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search RERA, Kokapet, cost sheet..."
               className="w-full h-9 pl-8 pr-7 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-teal-700"

@@ -109,15 +109,15 @@ export const SplitPropertyListCard: React.FC<SplitPropertyListCardProps> = ({
     <article
       onMouseEnter={() => onHover?.(property.id)}
       onMouseLeave={() => onHover?.(null)}
-      className={`group bg-white rounded-xl border transition-all duration-150 overflow-hidden flex flex-col ${
+      className={`group bg-white rounded-2xl border transition-all duration-150 overflow-hidden flex flex-col ${
         isSelectedForCompare
           ? 'border-teal-700 ring-2 ring-teal-700/15 shadow-sm'
           : isHighlighted
-            ? 'border-teal-700 shadow-md bg-teal-50/15'
-            : 'border-slate-200 hover:border-slate-300 hover:shadow-sm'
+            ? 'border-teal-700 shadow-md bg-teal-50/10'
+            : 'border-slate-200/90 hover:border-slate-300 hover:shadow-sm'
       }`}
     >
-      {/* Full 16:10 Architectural Elevation Header — matches List View proportions cleanly */}
+      {/* Full 16:10 Architectural Elevation Header */}
       <div
         onClick={() => onSelect(property)}
         role="button"
@@ -163,7 +163,7 @@ export const SplitPropertyListCard: React.FC<SplitPropertyListCardProps> = ({
             e.stopPropagation();
             onToggleSave(property);
           }}
-          className={`absolute top-2.5 right-2.5 w-8 h-8 rounded-lg flex items-center justify-center transition-colors border ${
+          className={`absolute top-3 right-3 w-8 h-8 rounded-xl flex items-center justify-center transition-colors border backdrop-blur-xs ${
             isSaved
               ? 'bg-teal-700 border-teal-700 text-white shadow-xs'
               : 'bg-white/95 border-slate-200/90 text-slate-700 hover:text-teal-700'
@@ -174,7 +174,7 @@ export const SplitPropertyListCard: React.FC<SplitPropertyListCardProps> = ({
       </div>
 
       {/* Project Details & Unclipped Action Bar */}
-      <div className="p-3.5 sm:p-4 flex-1 min-w-0 flex flex-col justify-between gap-2.5">
+      <div className="p-4 flex-1 min-w-0 flex flex-col justify-between gap-3">
         <div
           onClick={() => onSelect(property)}
           role="button"
@@ -190,51 +190,57 @@ export const SplitPropertyListCard: React.FC<SplitPropertyListCardProps> = ({
         >
           <div>
             {/* Quiet unboxed kicker + rate/sq.ft. */}
-            <div className="flex items-center justify-between gap-2 text-[11px] leading-tight">
+            <div className="flex items-center justify-between gap-2 text-xs leading-tight">
               <div className="flex items-center gap-1.5 min-w-0 text-slate-500">
-                <span className="truncate">{property.propertyType}</span>
+                <span className="truncate font-medium">{property.propertyType}</span>
                 <span aria-hidden="true" className="text-slate-300 shrink-0">
                   ·
                 </span>
-                <span className={`font-medium whitespace-nowrap shrink-0 ${statusTextClass}`}>
+                <span className={`font-semibold whitespace-nowrap shrink-0 ${statusTextClass}`}>
                   {property.possessionStatus}
                 </span>
               </div>
               {primaryRate > 0 && Number.isFinite(primaryRate) && (
-                <span className="font-mono-nums font-medium text-slate-500 whitespace-nowrap shrink-0">
+                <span className="font-mono-nums text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0">
                   {formatCurrencyPerSqFt(primaryRate, property.currency)}
                 </span>
               )}
             </div>
 
-            {/* Primary Focal Title & Starting Price Range */}
+            {/* Dedicated Focal Title */}
+            <h3 className="font-display text-[17px] font-semibold text-slate-950 leading-snug truncate mt-1 group-hover:text-teal-800 transition-colors">
+              <a
+                href={getCanonicalProjectPath(property.id)}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onSelect(property);
+                  }
+                }}
+                className="hover:underline focus-visible:outline-none"
+              >
+                {property.title}
+              </a>
+            </h3>
+
+            {/* Price & Area Highlight Row */}
             <div className="flex items-baseline justify-between gap-2 mt-1">
-              <h3 className="font-display text-[15px] font-semibold text-slate-950 leading-snug truncate group-hover:text-teal-800 transition-colors">
-                <a
-                  href={getCanonicalProjectPath(property.id)}
-                  onClick={(e) => {
-                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onSelect(property);
-                    }
-                  }}
-                  className="hover:underline focus-visible:outline-none"
-                >
-                  {property.title}
-                </a>
-              </h3>
-              <span className="font-mono-nums text-xs sm:text-sm font-bold text-slate-950 whitespace-nowrap shrink-0">
+              <span className="font-mono-nums text-[15px] font-bold text-teal-900 whitespace-nowrap">
                 {displayMetrics.priceDisplay}
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono-nums text-[11px] font-medium text-slate-600 whitespace-nowrap shrink-0">
+                <Maximize2 className="w-3 h-3 text-slate-400 shrink-0" aria-hidden="true" />
+                {areaRangeText}
               </span>
             </div>
           </div>
 
-          {/* Two-Column Metadata Grid */}
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-2.5 gap-y-1.5 items-center pt-2 border-t border-slate-100">
+          {/* Two-Column Unboxed Metadata Grid */}
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 items-center pt-2.5 border-t border-slate-100">
             <div className="min-w-0 space-y-1 text-xs">
               <div className="flex items-center gap-1.5 text-slate-800 font-medium min-w-0">
-                <Building2 className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+                <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
                 <span className="truncate">{property.developer}</span>
               </div>
               <div className="flex items-center gap-1.5 text-slate-600 min-w-0">
@@ -245,13 +251,11 @@ export const SplitPropertyListCard: React.FC<SplitPropertyListCardProps> = ({
               </div>
             </div>
 
-            <div className="shrink-0 flex flex-col items-end space-y-1">
-              <span className="inline-flex items-center gap-1 font-mono-nums text-[11px] font-medium text-slate-800 whitespace-nowrap">
-                <Maximize2 className="w-3 h-3 text-slate-500 shrink-0" aria-hidden="true" />
-                {areaRangeText}
+            <div className="shrink-0 flex flex-col items-end justify-center text-right">
+              <span className="text-[11px] text-slate-400 leading-tight">
+                Possession
               </span>
-
-              <span className="inline-flex items-center gap-1 font-mono-nums text-[11px] font-semibold text-emerald-800 bg-emerald-50/80 border border-emerald-200 rounded-md px-2 py-0.5 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1 font-mono-nums text-xs font-semibold text-emerald-800 whitespace-nowrap mt-0.5">
                 <Calendar className="w-3 h-3 text-emerald-700 shrink-0" aria-hidden="true" />
                 {possessionMonthYear || property.possessionStatus}
               </span>
@@ -271,7 +275,7 @@ export const SplitPropertyListCard: React.FC<SplitPropertyListCardProps> = ({
               {matchReason && (
                 <p
                   title={matchReason}
-                  className="text-[11px] font-medium text-teal-800 truncate"
+                  className="text-xs font-medium text-teal-800 truncate"
                 >
                   {matchReason}
                 </p>
@@ -291,7 +295,7 @@ export const SplitPropertyListCard: React.FC<SplitPropertyListCardProps> = ({
               }}
               title="Locate project on map"
               aria-label={`Locate ${property.title} on map`}
-              className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-teal-700 text-slate-600 hover:text-teal-700 inline-flex items-center justify-center transition-colors shrink-0"
+              className="h-9 w-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 hover:border-teal-700 text-slate-600 hover:text-teal-700 inline-flex items-center justify-center transition-colors shrink-0"
             >
               <LocateFixed className="w-3.5 h-3.5" />
             </button>
@@ -306,7 +310,7 @@ export const SplitPropertyListCard: React.FC<SplitPropertyListCardProps> = ({
                 e.stopPropagation();
                 onToggleCompare(property);
               }}
-              className={`h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                 isSelectedForCompare
                   ? 'bg-teal-50 border-teal-700 text-teal-800'
                   : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-50'
@@ -334,7 +338,7 @@ export const SplitPropertyListCard: React.FC<SplitPropertyListCardProps> = ({
                 onOpenWebsite(property);
               }}
               title={`Open dedicated ${property.title} website`}
-              className="h-8 px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+              className="h-9 px-2.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
             >
               <Globe className="w-3.5 h-3.5 text-amber-700 shrink-0" />
               <span>Site</span>
@@ -348,7 +352,7 @@ export const SplitPropertyListCard: React.FC<SplitPropertyListCardProps> = ({
             aria-label={`Contact on WhatsApp about ${property.title}`}
             title={`Start WhatsApp conversation for ${property.title}`}
             onClick={(e) => e.stopPropagation()}
-            className="ml-auto h-8 px-3 rounded-lg border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="ml-auto h-9 px-3.5 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 shadow-xs"
           >
             <MessageCircle className="w-3.5 h-3.5 shrink-0" />
             <span>WhatsApp</span>

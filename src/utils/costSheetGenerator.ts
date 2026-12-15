@@ -13,6 +13,7 @@ import {
   TowerSpec,
   UnitSellerCategory,
 } from '../types/property';
+import { resolveEffectiveCarpetAreaSqFt } from './carpetAreaCalculator';
 import { getCurrencySymbol, isPlausibleUnitPrice } from './propertyMetrics';
 
 export type CostSheetSectionKey = 'base' | 'statutory' | 'possession';
@@ -788,8 +789,13 @@ export function buildGeneratedCostSheet({
   const billingArea = isPlot && plotSqYards ? plotSqYards : areaSqFt;
   const uom = isPlot && plotSqYards ? 'SQ.YD' : 'SFT';
 
-  const carpetAreaSqFt =
-    resolvedConfig?.carpetAreaSqFt || Math.round(areaSqFt * 0.74);
+  const carpetAreaSqFt = resolveEffectiveCarpetAreaSqFt({
+    carpetAreaSqFt: resolvedConfig?.carpetAreaSqFt || unit?.carpetAreaSqFt,
+    carpetAreaRooms: resolvedConfig?.carpetAreaRooms || unit?.carpetAreaRooms,
+    superBuiltUpSqFt: areaSqFt,
+    plotSizeSqYards: plotSqYards,
+    propertyType: property.propertyType,
+  });
   const facing = unit?.facing || resolvedConfig?.facing || 'East';
   const isCornerUnit = Boolean(unit?.isCornerUnit ?? resolvedConfig?.isCornerUnit);
   const bhk = unit?.bhk || resolvedConfig?.bhk || property.bhkOptions[0] || property.propertyType;

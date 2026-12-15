@@ -1,20 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpDown,
   BellPlus,
   Building2,
-  Columns2,
-  Compass,
+  ChevronDown,
+  ChevronUp,
   History,
-  LayoutList,
+  Home,
+  IndianRupee,
   Loader2,
-  Map as MapIcon,
   MapPin,
   RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -29,9 +29,9 @@ import {
   buildSearchSignature,
   formatRecentSearchSummary,
   formatRelativeTime,
-  hasAdvancedFilters,
 } from '../utils/recentSearches';
 import { looksLikeNaturalLanguageQuery } from '../utils/hybridSearch';
+import { scoreFuzzyQueryAgainstText } from '../utils/fuzzySearch';
 import { HYBRID_SEARCH_EXAMPLES } from './HybridMatchPanel';
 import { IdealHomeAiSearchCard } from './IdealHomeAiSearchCard';
 
@@ -41,8 +41,6 @@ interface SearchFilterBarProps {
   filters: SearchFilterState;
   onChange: (next: SearchFilterState) => void;
   onReset: () => void;
-  viewMode: ExplorerViewMode;
-  onViewModeChange: (mode: ExplorerViewMode) => void;
   availableCities: string[];
   properties?: PropertyRecord[];
   resultCount: number;
@@ -55,6 +53,7 @@ interface SearchFilterBarProps {
   onCommitSearch?: (filters: SearchFilterState) => void;
   onOpenCreateAlert?: () => void;
   onRunHybridSearch?: (query: string) => void;
+  onOpenAskAi?: (initialQuery?: string) => void;
   hybridSearchLoading?: boolean;
   isHybridMatchActive?: boolean;
   onClearHybridSearch?: () => void;
@@ -62,13 +61,56 @@ interface SearchFilterBarProps {
 }
 
 const BHK_CHOICES = ['1 BHK', '2 BHK', '3 BHK', '4 BHK', '5+ BHK'];
+const RESIDENTIAL_TYPES: Array<{ value: string; label: string }> = [
+  { value: 'Apartment', label: 'Flat / Apartment' },
+  { value: 'Villa', label: 'House / Villa' },
+  { value: 'Penthouse', label: 'Penthouse' },
+  { value: 'Plot', label: 'Plot' },
+];
+const COMMERCIAL_TYPES: Array<{ value: string; label: string }> = [
+  { value: 'Mixed-Use', label: 'Commercial / Mixed-Use' },
+];
+const BUDGET_STEPS: Array<{ value: number; label: string }> = [
+  { value: 4000000, label: '₹40 L' },
+  { value: 6000000, label: '₹60 L' },
+  { value: 7500000, label: '₹75 L' },
+  { value: 10000000, label: '₹1 Cr' },
+  { value: 12500000, label: '₹1.25 Cr' },
+  { value: 15000000, label: '₹1.5 Cr' },
+  { value: 20000000, label: '₹2 Cr' },
+  { value: 25000000, label: '₹2.5 Cr' },
+  { value: 30000000, label: '₹3 Cr' },
+  { value: 50000000, label: '₹5 Cr' },
+  { value: 100000000, label: '₹10 Cr' },
+];
+const BUDGET_PRESETS: Array<{
+  label: string;
+  min: number | null;
+  max: number | null;
+}> = [
+  { label: 'Under ₹75 L', min: null, max: 7500000 },
+  { label: '₹75 L – ₹1.5 Cr', min: 7500000, max: 15000000 },
+  { label: '₹1.5 – ₹3 Cr', min: 15000000, max: 30000000 },
+  { label: '₹3 – ₹5 Cr', min: 30000000, max: 50000000 },
+  { label: '₹5 Cr+', min: 50000000, max: null },
+];
+const SHOW_RECENT_AND_ALERT_TOOLBAR_ACTIONS = false;
+
+type ToolbarPopover = 'property' | 'budget' | 'payment' | 'more' | 'recent' | null;
+
+function formatCompactBudgetInr(value: number): string {
+  if (value >= 10000000) {
+    const cr = value / 10000000;
+    return `₹${Number.isInteger(cr) ? cr : cr.toFixed(2).replace(/\.?0+$/, '')} Cr`;
+  }
+  const l = Math.round(value / 100000);
+  return `₹${l} L`;
+}
 
 export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
   filters,
   onChange,
   onReset,
-  viewMode,
-  onViewModeChange,
   availableCities,
   properties = [],
   resultCount,
@@ -81,19 +123,22 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
   onCommitSearch,
   onOpenCreateAlert,
   onRunHybridSearch,
+  onOpenAskAi,
   hybridSearchLoading = false,
   isHybridMatchActive = false,
   onClearHybridSearch,
   compact = false,
 }) => {
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [activePopover, setActivePopover] = useState<ToolbarPopover>(null);
+  const [showResidentialSection, setShowResidentialSection] = useState(true);
+  const [showCommercialSection, setShowCommercialSection] = useState(true);
   const [showAiComposer, setShowAiComposer] = useState(false);
   const [showPlaceDropdown, setShowPlaceDropdown] = useState(false);
-  const [showRecentPopover, setShowRecentPopover] = useState(false);
+  const filterGroupRef = useRef<HTMLDivElement | null>(null);
   const recentMenuRef = useRef<HTMLDivElement | null>(null);
 
   const dbSuggestions = useMemo(() => {
-    const q = filters.query.trim().toLowerCase();
+    const q = filters.query.trim();
     if (!q) {
       return {
         projects: [] as PropertyRecord[],
@@ -109,21 +154,33 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
     }
 
     const projects = properties
-      .filter((p) => {
-        const hay = `${p.title} ${p.locality} ${p.developer} ${p.reraId || ''}`.toLowerCase();
-        return hay.includes(q);
+      .map((p) => {
+        const hay = `${p.title} ${p.locality} ${p.developer} ${p.reraId || ''}`;
+        return { prop: p, score: scoreFuzzyQueryAgainstText(q, hay) };
       })
-      .slice(0, 4);
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4)
+      .map((item) => item.prop);
 
     const locMap = new Map<
       string,
-      { locality: string; city: string; count: number; latSum: number; lngSum: number; coordCount: number }
+      {
+        locality: string;
+        city: string;
+        count: number;
+        latSum: number;
+        lngSum: number;
+        coordCount: number;
+        score: number;
+      }
     >();
-    const devMap = new Map<string, { developer: string; count: number }>();
+    const devMap = new Map<string, { developer: string; count: number; score: number }>();
 
     for (const p of properties) {
       const loc = (p.locality || '').trim();
-      if (loc && loc.toLowerCase().includes(q)) {
+      const locScore = loc ? scoreFuzzyQueryAgainstText(q, loc) : 0;
+      if (loc && locScore > 0) {
         const key = `${loc.toLowerCase()}::${(p.city || '').toLowerCase()}`;
         const existing = locMap.get(key) || {
           locality: loc,
@@ -132,9 +189,15 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
           latSum: 0,
           lngSum: 0,
           coordCount: 0,
+          score: locScore,
         };
         existing.count += 1;
-        if (Number.isFinite(p.lat) && Number.isFinite(p.lng) && (p.lat !== 0 || p.lng !== 0)) {
+        existing.score = Math.max(existing.score, locScore);
+        if (
+          Number.isFinite(p.lat) &&
+          Number.isFinite(p.lng) &&
+          (p.lat !== 0 || p.lng !== 0)
+        ) {
           existing.latSum += p.lat;
           existing.lngSum += p.lng;
           existing.coordCount += 1;
@@ -143,15 +206,22 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
       }
 
       const dev = (p.developer || '').trim();
-      if (dev && dev.toLowerCase().includes(q)) {
+      const devScore = dev ? scoreFuzzyQueryAgainstText(q, dev) : 0;
+      if (dev && devScore > 0) {
         const dKey = dev.toLowerCase();
-        const existingDev = devMap.get(dKey) || { developer: dev, count: 0 };
+        const existingDev = devMap.get(dKey) || {
+          developer: dev,
+          count: 0,
+          score: devScore,
+        };
         existingDev.count += 1;
+        existingDev.score = Math.max(existingDev.score, devScore);
         devMap.set(dKey, existingDev);
       }
     }
 
     const localities = Array.from(locMap.values())
+      .sort((a, b) => b.score - a.score || b.count - a.count)
       .slice(0, 3)
       .map((entry) => ({
         locality: entry.locality,
@@ -161,7 +231,10 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
         lng: entry.coordCount > 0 ? entry.lngSum / entry.coordCount : undefined,
       }));
 
-    const developers = Array.from(devMap.values()).slice(0, 2);
+    const developers = Array.from(devMap.values())
+      .sort((a, b) => b.score - a.score || b.count - a.count)
+      .slice(0, 2)
+      .map(({ developer, count }) => ({ developer, count }));
 
     return { projects, localities, developers };
   }, [filters.query, properties]);
@@ -174,18 +247,18 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
   const currentSignature = useMemo(() => buildSearchSignature(filters), [filters]);
 
   useEffect(() => {
-    if (!showRecentPopover) return;
+    if (!activePopover) return;
     const handlePointerDown = (event: MouseEvent) => {
-      if (
-        recentMenuRef.current &&
-        !recentMenuRef.current.contains(event.target as Node)
-      ) {
-        setShowRecentPopover(false);
+      const target = event.target as Node;
+      const insideFilterGroup = filterGroupRef.current?.contains(target) ?? false;
+      const insideRecent = recentMenuRef.current?.contains(target) ?? false;
+      if (!insideFilterGroup && !insideRecent) {
+        setActivePopover(null);
       }
     };
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setShowRecentPopover(false);
+        setActivePopover(null);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -194,7 +267,7 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleEscape);
     };
-  }, [showRecentPopover]);
+  }, [activePopover]);
 
   const toggleBhk = (bhk: string) => {
     const exists = filters.bhk.includes(bhk);
@@ -202,6 +275,13 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
       ? filters.bhk.filter((item) => item !== bhk)
       : [...filters.bhk, bhk];
     onChange({ ...filters, bhk: nextBhk });
+  };
+
+  const togglePropertyType = (type: string) => {
+    onChange({
+      ...filters,
+      propertyType: filters.propertyType === type ? 'all' : type,
+    });
   };
 
   const handleSelectDbLocality = (item: {
@@ -254,11 +334,8 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
   };
 
   const handleApplyEntry = (entry: RecentSearchRecord) => {
-    if (hasAdvancedFilters(entry.filters)) {
-      setShowAdvanced(true);
-    }
     onApplyRecentSearch(entry);
-    setShowRecentPopover(false);
+    setActivePopover(null);
     setShowPlaceDropdown(false);
   };
 
@@ -286,55 +363,120 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
     });
   };
 
-  const activeAdvancedCount = useMemo(() => {
+  const propertyTriggerLabel = useMemo(() => {
+    const typeLabel =
+      filters.propertyType === 'all'
+        ? ''
+        : filters.propertyType === 'Apartment'
+          ? 'Flat'
+          : filters.propertyType;
+    const bhkCount = filters.bhk.length;
+    if (typeLabel && bhkCount > 0) {
+      return `${typeLabel} +${bhkCount}`;
+    }
+    if (typeLabel) {
+      return typeLabel;
+    }
+    if (bhkCount === 1) {
+      return filters.bhk[0];
+    }
+    if (bhkCount > 1) {
+      return `${filters.bhk[0]} +${bhkCount - 1}`;
+    }
+    return 'Property';
+  }, [filters.propertyType, filters.bhk]);
+
+  const hasPropertySelection =
+    filters.propertyType !== 'all' || filters.bhk.length > 0;
+
+  const budgetTriggerLabel = useMemo(() => {
+    if (filters.minPrice !== null && filters.maxPrice !== null) {
+      return `${formatCompactBudgetInr(filters.minPrice)}–${formatCompactBudgetInr(filters.maxPrice)}`;
+    }
+    if (filters.maxPrice !== null) {
+      return `≤ ${formatCompactBudgetInr(filters.maxPrice)}`;
+    }
+    if (filters.minPrice !== null) {
+      return `${formatCompactBudgetInr(filters.minPrice)}+`;
+    }
+    return 'Budget';
+  }, [filters.minPrice, filters.maxPrice]);
+
+  const hasBudgetSelection =
+    filters.minPrice !== null || filters.maxPrice !== null;
+
+  const moreFiltersCount = useMemo(() => {
     let count = 0;
-    if (filters.propertyType !== 'all') count += 1;
     if (filters.possessionStatus !== 'all') count += 1;
-    if (filters.bhk.length > 0) count += 1;
-    if (filters.minPrice !== null || filters.maxPrice !== null) count += 1;
     if (filters.minArea !== null || filters.maxArea !== null) count += 1;
     return count;
-  }, [filters]);
+  }, [filters.possessionStatus, filters.minArea, filters.maxArea]);
 
   const hasActiveFilters =
     filters.query.trim() !== '' ||
     filters.city !== 'all' ||
+    hasPropertySelection ||
+    hasBudgetSelection ||
     selectedPaymentPlans.length > 0 ||
-    activeAdvancedCount > 0 ||
+    moreFiltersCount > 0 ||
     filters.sortBy !== 'newest' ||
     isHybridMatchActive;
 
   const showInputRecentList =
     showPlaceDropdown &&
     filters.query.trim() === '' &&
-    (recentSearches.length > 0 || Boolean(onRunHybridSearch));
+    (recentSearches.length > 0 || Boolean(onRunHybridSearch) || Boolean(onOpenAskAi));
 
   const showInDbAutocomplete =
     showPlaceDropdown &&
     filters.query.trim() !== '' &&
-    (hasDbSuggestions || Boolean(onRunHybridSearch));
-
-  const inlineCities = availableCities.slice(0, 3);
+    (hasDbSuggestions || Boolean(onRunHybridSearch) || Boolean(onOpenAskAi));
 
   return (
-    <section className="bg-white border-b border-slate-200 z-20 shrink-0">
-      <div
-        className={`${
-          compact ? 'w-full px-4 sm:px-5 py-2.5' : 'max-w-[1440px] mx-auto px-6 py-3.5'
-        } space-y-2.5`}
-      >
-        {/* Primary Toolbar Row matching clean Split/Map discovery layout */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Search Input with Strictly In-Database Autocomplete & Project AI Search */}
-          <div className="relative flex-1 min-w-[260px] flex items-center gap-1.5">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+    <div className="z-20 shrink-0">
+      <section className="bg-white/95 backdrop-blur-sm border-b border-slate-200/85">
+        <div
+          className={`${
+            compact ? 'w-full px-4 sm:px-5 py-2.5' : 'max-w-[1440px] mx-auto px-5 py-3'
+          } space-y-2`}
+        >
+          {/* Single-Line Primary Search & Filter Toolbar */}
+          <div className="flex flex-wrap lg:flex-nowrap items-center gap-2">
+          {/* Unified Search Capsule: City Selector + Search Input + Integrated AI Search */}
+          <div className="relative flex-1 min-w-[275px] h-10 bg-slate-50/90 hover:bg-white focus-within:bg-white border border-slate-200/90 focus-within:border-teal-700 focus-within:ring-2 focus-within:ring-teal-700/10 rounded-xl flex items-center transition-all">
+            {availableCities.length > 0 && (
+              <div className="relative flex items-center h-full shrink-0">
+                <MapPin className="w-3.5 h-3.5 text-teal-700 ml-3 shrink-0 pointer-events-none" />
+                <select
+                  aria-label="City"
+                  value={filters.city}
+                  onChange={(e) => onChange({ ...filters, city: e.target.value })}
+                  className="appearance-none bg-transparent h-full pl-1.5 pr-6 text-[13px] font-semibold text-slate-800 focus:outline-none cursor-pointer max-w-[118px] truncate"
+                >
+                  <option value="all">All Cities</option>
+                  {availableCities.map((city) => (
+                    <option key={city} value={city}>
+                      {city}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <span className="h-5 w-px bg-slate-200/90 ml-0.5 shrink-0" aria-hidden="true" />
+              </div>
+            )}
+
+            <div className="relative flex-1 min-w-0 h-full">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={filters.query}
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
+                autoComplete="off"
                 onFocus={() => {
                   setShowPlaceDropdown(true);
-                  setShowRecentPopover(false);
+                  setActivePopover(null);
                 }}
                 onBlur={() => setTimeout(() => setShowPlaceDropdown(false), 180)}
                 onKeyDown={(e) => {
@@ -360,8 +502,8 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
                   onChange({ ...filters, query: nextVal });
                   setShowPlaceDropdown(true);
                 }}
-                placeholder="Search locality (e.g. Kokapet), project, RERA, or describe unit..."
-                className="w-full h-10 pl-10 pr-8 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-teal-700 transition-colors"
+                placeholder="Search locality, project, RERA..."
+                className="w-full h-full pl-9 pr-8 bg-transparent text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none"
               />
               {filters.query && (
                 <button
@@ -373,14 +515,14 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
                       onClearHybridSearch?.();
                     }
                   }}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-slate-700"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-slate-400 hover:text-slate-700"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
 
               {showInDbAutocomplete && (
-                <div className="absolute left-0 right-0 top-11 z-30 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden max-h-80 overflow-y-auto divide-y divide-slate-100">
+                <div className="absolute left-0 right-0 top-11 z-30 bg-white border border-slate-200/90 rounded-xl shadow-lg overflow-hidden max-h-80 overflow-y-auto divide-y divide-slate-100">
                   {dbSuggestions.localities.map((loc) => (
                     <button
                       key={`loc-${loc.locality}-${loc.city}`}
@@ -454,6 +596,23 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
                     </button>
                   ))}
 
+                  {onOpenAskAi && filters.query.trim().length >= 2 && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setShowPlaceDropdown(false);
+                        onOpenAskAi(filters.query.trim());
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs text-teal-900 bg-teal-50/80 hover:bg-teal-100/80 flex items-center gap-2 font-semibold"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                      <span className="truncate">
+                        Ask AI about &ldquo;{filters.query.trim()}&rdquo;
+                      </span>
+                    </button>
+                  )}
+
                   {onRunHybridSearch && filters.query.trim().length >= 2 && (
                     <button
                       type="button"
@@ -462,11 +621,11 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
                         setShowPlaceDropdown(false);
                         onRunHybridSearch(filters.query);
                       }}
-                      className="w-full px-3.5 py-2.5 text-left text-xs text-teal-800 bg-teal-50/60 hover:bg-teal-100/70 flex items-center gap-2 font-medium"
+                      className="w-full px-3.5 py-2.5 text-left text-xs text-slate-700 bg-slate-50/70 hover:bg-slate-100 flex items-center gap-2 font-medium"
                     >
-                      <Sparkles className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                      <Search className="w-3.5 h-3.5 text-teal-700 shrink-0" />
                       <span className="truncate">
-                        AI Search in project database for &ldquo;{filters.query.trim()}&rdquo;
+                        Filter Explorer with AI for &ldquo;{filters.query.trim()}&rdquo;
                       </span>
                     </button>
                   )}
@@ -474,14 +633,27 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
               )}
 
               {showInputRecentList && (
-                <div className="absolute left-0 right-0 top-11 z-30 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
-                  {onRunHybridSearch && (
+                <div className="absolute left-0 right-0 top-11 z-30 bg-white border border-slate-200/90 rounded-xl shadow-lg overflow-hidden">
+                  {(onOpenAskAi || onRunHybridSearch) && (
                     <div className="border-b border-slate-100">
-                      <div className="px-3.5 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                        <span className="text-xs font-medium text-slate-700">
-                          AI Search (Project Database Only)
+                      <div className="px-3.5 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                          <Sparkles className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                          Ask AI (Verified Property Database)
                         </span>
+                        {onOpenAskAi && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setShowPlaceDropdown(false);
+                              onOpenAskAi('');
+                            }}
+                            className="text-xs font-semibold text-teal-700 hover:text-teal-900 whitespace-nowrap"
+                          >
+                            Open Chat →
+                          </button>
+                        )}
                       </div>
                       <ul className="divide-y divide-slate-100">
                         {HYBRID_SEARCH_EXAMPLES.map((example) => (
@@ -491,7 +663,11 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
                               onMouseDown={(e) => {
                                 e.preventDefault();
                                 setShowPlaceDropdown(false);
-                                onRunHybridSearch(example);
+                                if (onOpenAskAi) {
+                                  onOpenAskAi(example);
+                                } else {
+                                  onRunHybridSearch?.(example);
+                                }
                               }}
                               className="w-full px-3.5 py-2 text-left text-xs text-slate-700 hover:bg-teal-50/50 hover:text-teal-900 flex items-center gap-2 transition-colors"
                             >
@@ -576,24 +752,25 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
               )}
             </div>
 
-            {onRunHybridSearch && (
+            {(onOpenAskAi || onRunHybridSearch) && (
               <button
                 type="button"
                 disabled={hybridSearchLoading}
                 onClick={() => {
                   const trimmed = filters.query.trim();
-                  if (trimmed && looksLikeNaturalLanguageQuery(trimmed) && !showAiComposer) {
-                    onRunHybridSearch(trimmed);
+                  if (onOpenAskAi) {
+                    onOpenAskAi(trimmed);
+                  } else if (trimmed && looksLikeNaturalLanguageQuery(trimmed) && !showAiComposer) {
+                    onRunHybridSearch?.(trimmed);
                   } else {
                     setShowAiComposer((v) => !v);
                   }
                 }}
-                aria-expanded={showAiComposer}
-                title="Open natural-language AI property search grounded in the database"
-                className={`h-10 px-3 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed ${
+                title="Ask AI — Conversational real estate search grounded in verified projects"
+                className={`mr-1 h-8 px-2.5 xl:px-3 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                   showAiComposer || isHybridMatchActive
-                    ? 'border-teal-700 bg-teal-700 text-white hover:bg-teal-800'
-                    : 'border-teal-700 bg-teal-50 text-teal-800 hover:bg-teal-100'
+                    ? 'bg-teal-700 text-white hover:bg-teal-800 shadow-2xs'
+                    : 'bg-teal-50 text-teal-800 border border-teal-200/80 hover:bg-teal-100'
                 }`}
               >
                 {hybridSearchLoading ? (
@@ -601,302 +778,687 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
                 ) : (
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <span>AI Search</span>
+                <span>Ask AI</span>
               </button>
             )}
           </div>
 
-          {/* City Quick Segmented Selector (desktop) + Compact Select (mobile) */}
-          {availableCities.length > 0 &&
-            (availableCities.length <= 3 ? (
-              <>
-                <select
-                  aria-label="City"
-                  value={filters.city}
-                  onChange={(e) => onChange({ ...filters, city: e.target.value })}
-                  className="md:hidden h-10 px-3 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-teal-700 shrink-0"
-                >
-                  <option value="all">All Cities</option>
-                  {availableCities.map((city) => (
-                    <option key={city} value={city}>
-                      {city}
-                    </option>
-                  ))}
-                </select>
-                <div
-                  className="hidden md:flex items-center gap-1 p-1 bg-slate-100 border border-slate-200/80 rounded-xl shrink-0"
-                  role="group"
-                  aria-label="Filter by city"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onChange({ ...filters, city: 'all' })}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                      filters.city === 'all'
-                        ? 'bg-slate-900 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-950'
-                    }`}
-                  >
-                    All Cities
-                  </button>
-                  {inlineCities.map((city) => (
-                    <button
-                      key={city}
-                      type="button"
-                      onClick={() => onChange({ ...filters, city })}
-                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                        filters.city.toLowerCase() === city.toLowerCase()
-                          ? 'bg-slate-900 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-950'
-                      }`}
-                    >
-                      {city}
-                    </button>
-                  ))}
-                </div>
-              </>
-            ) : (
-              <select
-                aria-label="City"
-                value={filters.city}
-                onChange={(e) => onChange({ ...filters, city: e.target.value })}
-                className="h-10 px-3 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-teal-700 shrink-0"
-              >
-                <option value="all">All Cities</option>
-                {availableCities.map((city) => (
-                  <option key={city} value={city}>
-                    {city}
-                  </option>
-                ))}
-              </select>
-            ))}
-
-          {/* Filters Drawer Toggle */}
-          <button
-            type="button"
-            onClick={() => setShowAdvanced((v) => !v)}
-            className={`h-10 px-3.5 text-xs font-semibold rounded-xl border inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
-              showAdvanced || activeAdvancedCount > 0
-                ? 'border-teal-700 bg-teal-50 text-teal-800'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-            <span>Filters</span>
-            {activeAdvancedCount > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-teal-700 text-white text-[10px] font-bold tabular-nums">
-                {activeAdvancedCount}
-              </span>
-            )}
-          </button>
-
-          {/* Areas | List | Split | Map View Mode Switcher */}
+          {/* Unified Quick-Filter Bar: Property & BHK | Budget | Payment Plan | More */}
           <div
-            className="flex items-center gap-1 p-1 bg-slate-100 border border-slate-200/80 rounded-xl shrink-0"
-            role="group"
-            aria-label="Property View Mode"
+            ref={filterGroupRef}
+            className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 lg:gap-0 lg:h-10 lg:bg-white lg:border lg:border-slate-200/90 lg:rounded-xl lg:shadow-2xs shrink-0"
           >
-            <button
-              type="button"
-              onClick={() => onViewModeChange('areas')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                viewMode === 'areas'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-950'
-              }`}
-            >
-              <Compass className="w-3.5 h-3.5" />
-              Areas
-            </button>
-            <button
-              type="button"
-              onClick={() => onViewModeChange('grid')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                viewMode === 'grid'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-950'
-              }`}
-            >
-              <LayoutList className="w-3.5 h-3.5" />
-              List
-            </button>
-            <button
-              type="button"
-              onClick={() => onViewModeChange('split')}
-              className={`hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                viewMode === 'split'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-950'
-              }`}
-            >
-              <Columns2 className="w-3.5 h-3.5" />
-              Split
-            </button>
-            <button
-              type="button"
-              onClick={() => onViewModeChange('map')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                viewMode === 'map'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-950'
-              }`}
-            >
-              <MapIcon className="w-3.5 h-3.5" />
-              Map
-            </button>
-          </div>
-
-          {/* Primary Sort Dropdown matching reference top-right sort menu */}
-          <div className="relative shrink-0">
-            <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <select
-              aria-label="Sort Listings"
-              value={filters.sortBy}
-              onChange={(e) =>
-                onChange({
-                  ...filters,
-                  sortBy: e.target.value as SearchFilterState['sortBy'],
-                })
-              }
-              className="h-10 pl-8 pr-7 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-teal-700 cursor-pointer"
-            >
-              <option value="recommended">Recommended</option>
-              <option value="newest">Newest Added</option>
-              <option value="price_asc">Price: Low to High</option>
-              <option value="price_desc">Price: High to Low</option>
-              <option value="area_desc">Largest Floor Area</option>
-            </select>
-          </div>
-
-          {/* Recent Searches & Price Alert quick actions */}
-          <div className="hidden xl:flex items-center gap-2 shrink-0">
-            <div className="relative" ref={recentMenuRef}>
+            {/* 1. Property Type & BHK Popover */}
+            <div className="relative flex items-center">
               <button
                 type="button"
-                aria-expanded={showRecentPopover}
+                aria-expanded={activePopover === 'property'}
                 aria-haspopup="dialog"
-                onClick={() => setShowRecentPopover((v) => !v)}
-                className={`h-10 px-3 text-xs font-medium rounded-xl border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                  showRecentPopover
-                    ? 'border-teal-700 bg-teal-50 text-teal-800'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                onClick={() =>
+                  setActivePopover((prev) => (prev === 'property' ? null : 'property'))
+                }
+                className={`h-10 lg:h-[38px] px-3 text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap rounded-xl border lg:rounded-none lg:rounded-l-[11px] lg:border-0 cursor-pointer ${
+                  activePopover === 'property' || hasPropertySelection
+                    ? 'border-teal-700 bg-teal-50/90 text-teal-900 font-semibold'
+                    : 'border-slate-200/90 bg-white text-slate-700 hover:bg-slate-50/90'
                 }`}
               >
-                <History className="w-3.5 h-3.5 shrink-0" />
-                <span>Recent</span>
-                {recentSearches.length > 0 && (
-                  <span className="font-mono-nums tabular-nums text-slate-500">
-                    ({recentSearches.length})
-                  </span>
-                )}
+                <Home className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                <span className="max-w-[110px] truncate">{propertyTriggerLabel}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 shrink-0 ${
+                    activePopover === 'property' ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
 
-              {showRecentPopover && (
+              {activePopover === 'property' && (
                 <div
                   role="dialog"
-                  aria-label="Recent Searches"
-                  className="absolute right-0 top-12 z-40 w-[340px] sm:w-[390px] bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden"
+                  aria-label="Property Type and BHK Configuration"
+                  className="absolute left-0 top-11 z-40 w-[320px] sm:w-[390px] bg-white border border-slate-200/90 rounded-2xl shadow-xl p-4 space-y-3.5"
                 >
-                  <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-                    <div>
-                      <h2 className="text-xs font-semibold text-slate-900">
-                        Recent Searches
-                      </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Re-apply a past filter configuration in one click
-                      </p>
-                    </div>
-                    {recentSearches.length > 0 && (
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                    <span className="font-display text-sm font-semibold text-slate-900">
+                      Property Type &amp; Configuration
+                    </span>
+                    {hasPropertySelection && (
                       <button
                         type="button"
-                        onClick={onClearRecentSearches}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-700 px-2 py-1 rounded hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                        onClick={() =>
+                          onChange({ ...filters, propertyType: 'all', bhk: [] })
+                        }
+                        className="text-xs font-medium text-teal-700 hover:text-teal-900"
                       >
-                        <Trash2 className="w-3 h-3" />
-                        Clear all
+                        Clear
                       </button>
                     )}
                   </div>
 
-                  {recentSearches.length === 0 ? (
-                    <div className="px-4 py-8 text-center">
-                      <History className="w-6 h-6 text-slate-300 mx-auto mb-2" />
-                      <p className="text-xs font-medium text-slate-700">
-                        No recent searches yet
-                      </p>
-                      <p className="text-xs text-slate-500 mt-1">
-                        Search a location or choose BHK, budget, or possession filters to save configurations automatically.
-                      </p>
-                    </div>
-                  ) : (
-                    <ul className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
-                      {recentSearches.map((entry) => {
-                        const summary = formatRecentSearchSummary(entry.filters);
-                        const metaItems = [
-                          ...summary.details,
-                          `${entry.resultCount} ${entry.resultCount === 1 ? 'result' : 'results'}`,
-                          formatRelativeTime(entry.searchedAtMs),
-                        ];
-                        const isCurrent = entry.signature === currentSignature;
-                        return (
-                          <li
-                            key={entry.id}
-                            className={`flex items-center transition-colors ${
-                              isCurrent ? 'bg-teal-50/40' : 'hover:bg-slate-50'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleApplyEntry(entry)}
-                              className="flex-1 min-w-0 px-4 py-3 text-left flex items-start gap-2.5"
-                            >
-                              <History
-                                className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
-                                  isCurrent ? 'text-teal-700' : 'text-slate-400'
+                  {/* Residential Section */}
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowResidentialSection((v) => !v)}
+                      className="w-full flex items-center justify-between text-xs font-semibold text-slate-800 hover:text-slate-950"
+                    >
+                      <span>Residential</span>
+                      {showResidentialSection ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                      )}
+                    </button>
+
+                    {showResidentialSection && (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          {RESIDENTIAL_TYPES.map((item) => {
+                            const active = filters.propertyType === item.value;
+                            return (
+                              <button
+                                key={item.value}
+                                type="button"
+                                onClick={() => togglePropertyType(item.value)}
+                                className={`px-3 py-1.5 text-xs rounded-lg border transition-colors ${
+                                  active
+                                    ? 'bg-teal-50 border-teal-700 text-teal-900 font-semibold'
+                                    : 'bg-white border-slate-200 text-slate-700 font-medium hover:border-slate-300 hover:bg-slate-50'
                                 }`}
-                              />
-                              <span className="min-w-0 flex-1">
-                                <span className="block text-xs font-semibold text-slate-900 truncate">
-                                  {summary.title}
-                                  {isCurrent && (
-                                    <span className="ml-2 text-teal-700 font-medium">
-                                      · Active
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="block text-xs text-slate-500 truncate mt-0.5 tabular-nums">
-                                  {metaItems.join(' · ')}
-                                </span>
-                              </span>
-                            </button>
+                              >
+                                {item.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {BHK_CHOICES.map((bhk) => {
+                            const active = filters.bhk.includes(bhk);
+                            return (
+                              <button
+                                key={bhk}
+                                type="button"
+                                onClick={() => toggleBhk(bhk)}
+                                className={`px-2.5 py-1.5 text-xs rounded-lg border transition-colors ${
+                                  active
+                                    ? 'bg-teal-50 border-teal-700 text-teal-900 font-semibold'
+                                    : 'bg-white border-slate-200 text-slate-700 font-medium hover:border-slate-300 hover:bg-slate-50'
+                                }`}
+                              >
+                                {bhk}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Commercial / Mixed-Use Section */}
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowCommercialSection((v) => !v)}
+                      className="w-full flex items-center justify-between text-xs font-semibold text-slate-800 hover:text-slate-950"
+                    >
+                      <span>Commercial &amp; Mixed-Use</span>
+                      {showCommercialSection ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                      )}
+                    </button>
+
+                    {showCommercialSection && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {COMMERCIAL_TYPES.map((item) => {
+                          const active = filters.propertyType === item.value;
+                          return (
                             <button
+                              key={item.value}
                               type="button"
-                              aria-label={`Remove ${summary.title} from recent searches`}
-                              onClick={() => onDeleteRecentSearch(entry.id)}
-                              className="p-2 mr-2 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
+                              onClick={() => togglePropertyType(item.value)}
+                              className={`px-3 py-1.5 text-xs rounded-lg border transition-colors ${
+                                active
+                                  ? 'bg-teal-50 border-teal-700 text-teal-900 font-semibold'
+                                  : 'bg-white border-slate-200 text-slate-700 font-medium hover:border-slate-300 hover:bg-slate-50'
+                              }`}
                             >
-                              <X className="w-3.5 h-3.5" />
+                              {item.label}
                             </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
 
-            {onOpenCreateAlert && (
+            <span className="hidden lg:block w-px h-5 bg-slate-200/80 shrink-0" aria-hidden="true" />
+
+            {/* 2. Budget Popover */}
+            <div className="relative flex items-center">
               <button
                 type="button"
-                onClick={onOpenCreateAlert}
-                className="h-10 px-3 text-xs font-semibold rounded-xl border border-teal-700 bg-teal-50/70 text-teal-800 hover:bg-teal-100 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                aria-expanded={activePopover === 'budget'}
+                aria-haspopup="dialog"
+                onClick={() =>
+                  setActivePopover((prev) => (prev === 'budget' ? null : 'budget'))
+                }
+                className={`h-10 lg:h-[38px] px-3 text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap rounded-xl border lg:rounded-none lg:border-0 cursor-pointer ${
+                  activePopover === 'budget' || hasBudgetSelection
+                    ? 'border-teal-700 bg-teal-50/90 text-teal-900 font-semibold'
+                    : 'border-slate-200/90 bg-white text-slate-700 hover:bg-slate-50/90'
+                }`}
               >
-                <BellPlus className="w-3.5 h-3.5 shrink-0" />
-                Set Alert
+                <IndianRupee className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                <span className="max-w-[115px] truncate tabular-nums">
+                  {budgetTriggerLabel}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 shrink-0 ${
+                    activePopover === 'budget' ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
-            )}
+
+              {activePopover === 'budget' && (
+                <div
+                  role="dialog"
+                  aria-label="Budget Range"
+                  className="absolute left-0 sm:left-auto sm:right-0 lg:left-0 lg:right-auto top-11 z-40 w-[300px] sm:w-[340px] bg-white border border-slate-200/90 rounded-2xl shadow-xl p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                    <span className="font-display text-sm font-semibold text-slate-900">
+                      Budget Range
+                    </span>
+                    {hasBudgetSelection && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChange({ ...filters, minPrice: null, maxPrice: null })
+                        }
+                        className="text-xs font-medium text-teal-700 hover:text-teal-900"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                        Min Budget
+                      </label>
+                      <select
+                        aria-label="Minimum Budget"
+                        value={filters.minPrice ?? ''}
+                        onChange={(e) => {
+                          const nextMin = e.target.value ? Number(e.target.value) : null;
+                          const nextMax =
+                            nextMin !== null &&
+                            filters.maxPrice !== null &&
+                            filters.maxPrice < nextMin
+                              ? null
+                              : filters.maxPrice;
+                          onChange({
+                            ...filters,
+                            minPrice: nextMin,
+                            maxPrice: nextMax,
+                          });
+                        }}
+                        className="w-full h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700 cursor-pointer"
+                      >
+                        <option value="">No Min</option>
+                        {BUDGET_STEPS.map((step) => (
+                          <option key={`min-${step.value}`} value={step.value}>
+                            {step.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                        Max Budget
+                      </label>
+                      <select
+                        aria-label="Maximum Budget"
+                        value={filters.maxPrice ?? ''}
+                        onChange={(e) => {
+                          const nextMax = e.target.value ? Number(e.target.value) : null;
+                          const nextMin =
+                            nextMax !== null &&
+                            filters.minPrice !== null &&
+                            filters.minPrice > nextMax
+                              ? null
+                              : filters.minPrice;
+                          onChange({
+                            ...filters,
+                            minPrice: nextMin,
+                            maxPrice: nextMax,
+                          });
+                        }}
+                        className="w-full h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700 cursor-pointer"
+                      >
+                        <option value="">No Max</option>
+                        {BUDGET_STEPS.map((step) => (
+                          <option key={`max-${step.value}`} value={step.value}>
+                            {step.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 pt-1">
+                    <span className="block text-[11px] font-medium text-slate-500">
+                      Quick Select
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {BUDGET_PRESETS.map((preset) => {
+                        const active =
+                          filters.minPrice === preset.min &&
+                          filters.maxPrice === preset.max;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() =>
+                              onChange({
+                                ...filters,
+                                minPrice: active ? null : preset.min,
+                                maxPrice: active ? null : preset.max,
+                              })
+                            }
+                            className={`px-2.5 py-1.5 text-xs rounded-lg border transition-colors ${
+                              active
+                                ? 'bg-teal-50 border-teal-700 text-teal-900 font-semibold'
+                                : 'bg-white border-slate-200 text-slate-700 font-medium hover:border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <span className="hidden lg:block w-px h-5 bg-slate-200/80 shrink-0" aria-hidden="true" />
+
+            {/* 3. Expandable Payment Plan Popover */}
+            <div className="relative flex items-center">
+              <button
+                type="button"
+                aria-expanded={activePopover === 'payment'}
+                aria-haspopup="dialog"
+                onClick={() =>
+                  setActivePopover((prev) => (prev === 'payment' ? null : 'payment'))
+                }
+                className={`h-10 lg:h-[38px] px-3 text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap rounded-xl border lg:rounded-none lg:border-0 cursor-pointer ${
+                  activePopover === 'payment' || selectedPaymentPlans.length > 0
+                    ? 'border-teal-700 bg-teal-50/90 text-teal-900 font-semibold'
+                    : 'border-slate-200/90 bg-white text-slate-700 hover:bg-slate-50/90'
+                }`}
+              >
+                <Wallet className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                <span>
+                  Payment<span className="hidden xl:inline"> Plan</span>
+                </span>
+                {selectedPaymentPlans.length > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-teal-700 text-white text-[10px] font-bold tabular-nums">
+                    {selectedPaymentPlans.length}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 shrink-0 ${
+                    activePopover === 'payment' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {activePopover === 'payment' && (
+                <div
+                  role="dialog"
+                  aria-label="Payment Plan Options"
+                  className="absolute left-0 sm:right-0 sm:left-auto top-11 z-40 w-[290px] sm:w-[320px] bg-white border border-slate-200/90 rounded-2xl shadow-xl p-4 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                    <span className="font-display text-sm font-semibold text-slate-900">
+                      Select Payment Plans
+                    </span>
+                    {selectedPaymentPlans.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChange({
+                            ...filters,
+                            paymentPlans: [],
+                            paymentPlan: 'all',
+                          })
+                        }
+                        className="text-xs font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap shrink-0"
+                      >
+                        Clear ({selectedPaymentPlans.length})
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    {PAYMENT_PLAN_OPTIONS.map((plan) => {
+                      const checked = selectedPaymentPlans.includes(plan);
+                      return (
+                        <label
+                          key={plan}
+                          className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border cursor-pointer select-none text-xs font-medium transition-colors whitespace-nowrap ${
+                            checked
+                              ? 'border-teal-700 bg-teal-50/70 text-teal-900'
+                              : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePaymentPlan(plan)}
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-700 cursor-pointer accent-teal-700 shrink-0"
+                          />
+                          <span className="truncate">{plan}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <span className="hidden lg:block w-px h-5 bg-slate-200/80 shrink-0" aria-hidden="true" />
+
+            {/* 4. More Filters Popover (Possession Status & Floor Area) */}
+            <div className="relative flex items-center">
+              <button
+                type="button"
+                aria-expanded={activePopover === 'more'}
+                aria-haspopup="dialog"
+                onClick={() =>
+                  setActivePopover((prev) => (prev === 'more' ? null : 'more'))
+                }
+                className={`h-10 lg:h-[38px] px-3 text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap rounded-xl border lg:rounded-none lg:rounded-r-[11px] lg:border-0 cursor-pointer ${
+                  activePopover === 'more' || moreFiltersCount > 0
+                    ? 'border-teal-700 bg-teal-50/90 text-teal-900 font-semibold'
+                    : 'border-slate-200/90 bg-white text-slate-700 hover:bg-slate-50/90'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>More</span>
+                {moreFiltersCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-teal-700 text-white text-[10px] font-bold tabular-nums">
+                    {moreFiltersCount}
+                  </span>
+                )}
+              </button>
+
+              {activePopover === 'more' && (
+                <div
+                  role="dialog"
+                  aria-label="Additional Property Filters"
+                  className="absolute right-0 top-11 z-40 w-[290px] sm:w-[320px] bg-white border border-slate-200/90 rounded-2xl shadow-xl p-4 space-y-3.5"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                    <span className="font-display text-sm font-semibold text-slate-900">
+                      Possession &amp; Size
+                    </span>
+                    {moreFiltersCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChange({
+                            ...filters,
+                            possessionStatus: 'all',
+                            minArea: null,
+                            maxArea: null,
+                          })
+                        }
+                        className="text-xs font-medium text-teal-700 hover:text-teal-900"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-medium text-slate-500">
+                      Possession Status
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { value: 'all', label: 'Any' },
+                        { value: 'Ready to Move', label: 'Ready to Move' },
+                        { value: 'Under Construction', label: 'Under Construction' },
+                        { value: 'New Launch', label: 'New Launch' },
+                      ].map((opt) => {
+                        const active = filters.possessionStatus === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() =>
+                              onChange({ ...filters, possessionStatus: opt.value })
+                            }
+                            className={`px-2.5 py-1.5 text-xs rounded-lg border transition-colors ${
+                              active
+                                ? 'bg-teal-50 border-teal-700 text-teal-900 font-semibold'
+                                : 'bg-white border-slate-200 text-slate-700 font-medium hover:border-slate-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-medium text-slate-500">
+                      Floor Area (sq.ft.)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        step={100}
+                        value={filters.minArea ?? ''}
+                        onChange={(e) =>
+                          onChange({
+                            ...filters,
+                            minArea: e.target.value ? Number(e.target.value) : null,
+                          })
+                        }
+                        placeholder="Min sq.ft."
+                        className="w-full h-9 px-2.5 text-xs font-mono-nums bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700"
+                      />
+                      <span className="text-xs text-slate-400">–</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={100}
+                        value={filters.maxArea ?? ''}
+                        onChange={(e) =>
+                          onChange({
+                            ...filters,
+                            maxArea: e.target.value ? Number(e.target.value) : null,
+                          })
+                        }
+                        placeholder="Max sq.ft."
+                        className="w-full h-9 px-2.5 text-xs font-mono-nums bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700"
+                      />
+                    </div>
+                  </div>
+
+                  {SHOW_RECENT_AND_ALERT_TOOLBAR_ACTIONS && onOpenCreateAlert && (
+                    <button
+                      type="button"
+                      onClick={onOpenCreateAlert}
+                      className="w-full h-8 px-3 text-xs font-medium rounded-lg border border-teal-700 bg-teal-50 text-teal-800 inline-flex items-center justify-center gap-1.5"
+                    >
+                      <BellPlus className="w-3.5 h-3.5" />
+                      Set Alert
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
+
+          {/* Recent Searches & Price Alert quick actions (temporarily hidden) */}
+          {SHOW_RECENT_AND_ALERT_TOOLBAR_ACTIONS && (
+            <div className="hidden xl:flex items-center gap-1.5 shrink-0">
+              <div className="relative" ref={recentMenuRef}>
+                <button
+                  type="button"
+                  aria-expanded={activePopover === 'recent'}
+                  aria-haspopup="dialog"
+                  onClick={() =>
+                    setActivePopover((prev) => (prev === 'recent' ? null : 'recent'))
+                  }
+                  className={`h-10 px-2.5 text-[13px] font-medium rounded-xl border inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+                    activePopover === 'recent'
+                      ? 'border-teal-700 bg-teal-50 text-teal-800'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5 shrink-0" />
+                  <span>Recent</span>
+                  {recentSearches.length > 0 && (
+                    <span className="font-mono-nums tabular-nums text-slate-500">
+                      ({recentSearches.length})
+                    </span>
+                  )}
+                </button>
+
+                {activePopover === 'recent' && (
+                  <div
+                    role="dialog"
+                    aria-label="Recent Searches"
+                    className="absolute right-0 top-11 z-40 w-[340px] sm:w-[390px] bg-white border border-slate-200/90 rounded-xl shadow-lg overflow-hidden"
+                  >
+                    <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                      <div>
+                        <h2 className="text-xs font-semibold text-slate-900">
+                          Recent Searches
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Re-apply a past filter configuration in one click
+                        </p>
+                      </div>
+                      {recentSearches.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={onClearRecentSearches}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-700 px-2 py-1 rounded hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Clear all
+                        </button>
+                      )}
+                    </div>
+
+                    {recentSearches.length === 0 ? (
+                      <div className="px-4 py-8 text-center">
+                        <History className="w-6 h-6 text-slate-300 mx-auto mb-2" />
+                        <p className="text-xs font-medium text-slate-700">
+                          No recent searches yet
+                        </p>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Search a location or choose BHK, budget, or possession filters to save configurations automatically.
+                        </p>
+                      </div>
+                    ) : (
+                      <ul className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
+                        {recentSearches.map((entry) => {
+                          const summary = formatRecentSearchSummary(entry.filters);
+                          const metaItems = [
+                            ...summary.details,
+                            `${entry.resultCount} ${entry.resultCount === 1 ? 'result' : 'results'}`,
+                            formatRelativeTime(entry.searchedAtMs),
+                          ];
+                          const isCurrent = entry.signature === currentSignature;
+                          return (
+                            <li
+                              key={entry.id}
+                              className={`flex items-center transition-colors ${
+                                isCurrent ? 'bg-teal-50/40' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleApplyEntry(entry)}
+                                className="flex-1 min-w-0 px-4 py-3 text-left flex items-start gap-2.5"
+                              >
+                                <History
+                                  className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                    isCurrent ? 'text-teal-700' : 'text-slate-400'
+                                  }`}
+                                />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block text-xs font-semibold text-slate-900 truncate">
+                                    {summary.title}
+                                    {isCurrent && (
+                                      <span className="ml-2 text-teal-700 font-medium">
+                                        · Active
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="block text-xs text-slate-500 truncate mt-0.5 tabular-nums">
+                                    {metaItems.join(' · ')}
+                                  </span>
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Remove ${summary.title} from recent searches`}
+                                onClick={() => onDeleteRecentSearch(entry.id)}
+                                className="p-2 mr-2 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {onOpenCreateAlert && (
+                <button
+                  type="button"
+                  onClick={onOpenCreateAlert}
+                  className="h-10 px-2.5 text-[13px] font-semibold rounded-xl border border-teal-700 bg-teal-50/70 text-teal-800 hover:bg-teal-100 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <BellPlus className="w-3.5 h-3.5 shrink-0" />
+                  Alert
+                </button>
+              )}
+            </div>
+          )}
+
+          {compact && hasActiveFilters && (
+            <button
+              type="button"
+              onClick={onReset}
+              title="Reset Filters"
+              aria-label="Reset Filters"
+              className="h-10 w-10 text-slate-500 hover:text-teal-800 bg-white border border-slate-200/90 hover:border-teal-300 hover:bg-teal-50/70 rounded-xl inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Collapsible Find Your Ideal Home AI Search Card */}
@@ -913,248 +1475,8 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
           />
         )}
 
-        {/* Always-Visible Default Payment Plan Checkbox Filter Strip */}
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-          <div className="flex items-center justify-between gap-2 shrink-0">
-            <span className="text-xs font-semibold text-slate-900 whitespace-nowrap">
-              Payment Plan
-            </span>
-            {selectedPaymentPlans.length > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  onChange({ ...filters, paymentPlans: [], paymentPlan: 'all' })
-                }
-                className="sm:hidden text-xs font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap shrink-0"
-              >
-                Clear ({selectedPaymentPlans.length})
-              </button>
-            )}
-          </div>
-
-          <div
-            role="group"
-            aria-label="Payment Plan Options"
-            className="flex-1 flex flex-wrap items-center gap-x-5 gap-y-2 px-3.5 py-2 bg-white border border-slate-200 rounded-xl"
-          >
-            {PAYMENT_PLAN_OPTIONS.map((plan) => {
-              const checked = selectedPaymentPlans.includes(plan);
-              return (
-                <label
-                  key={plan}
-                  className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-slate-800 hover:text-slate-950 whitespace-nowrap shrink-0"
-                >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => togglePaymentPlan(plan)}
-                    className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700 cursor-pointer accent-teal-700"
-                  />
-                  <span>{plan}</span>
-                </label>
-              );
-            })}
-
-            {selectedPaymentPlans.length > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  onChange({ ...filters, paymentPlans: [], paymentPlan: 'all' })
-                }
-                className="hidden sm:inline-flex ml-auto text-xs font-medium text-teal-700 hover:text-teal-900 whitespace-nowrap shrink-0"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Collapsible Filters Drawer */}
-        {showAdvanced && (
-          <div className="pt-3 border-t border-slate-100 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
-                  City
-                </label>
-                <select
-                  value={filters.city}
-                  onChange={(e) => onChange({ ...filters, city: e.target.value })}
-                  className="w-full h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700"
-                >
-                  <option value="all">All Cities</option>
-                  {availableCities.map((city) => (
-                    <option key={city} value={city}>
-                      {city}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
-                  Property Type
-                </label>
-                <select
-                  aria-label="Property Type"
-                  value={filters.propertyType}
-                  onChange={(e) =>
-                    onChange({ ...filters, propertyType: e.target.value })
-                  }
-                  className="w-full h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700"
-                >
-                  <option value="all">All Types</option>
-                  <option value="Apartment">Apartment</option>
-                  <option value="Villa">Villa</option>
-                  <option value="Penthouse">Penthouse</option>
-                  <option value="Plot">Plot</option>
-                  <option value="Mixed-Use">Mixed-Use</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
-                  Possession Status
-                </label>
-                <select
-                  aria-label="Possession Status"
-                  value={filters.possessionStatus}
-                  onChange={(e) =>
-                    onChange({ ...filters, possessionStatus: e.target.value })
-                  }
-                  className="w-full h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700"
-                >
-                  <option value="all">Any Possession</option>
-                  <option value="Ready to Move">Ready to Move</option>
-                  <option value="Under Construction">Under Construction</option>
-                  <option value="New Launch">New Launch</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
-                  Min Budget (Base Units)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={500000}
-                  value={filters.minPrice ?? ''}
-                  onChange={(e) =>
-                    onChange({
-                      ...filters,
-                      minPrice: e.target.value ? Number(e.target.value) : null,
-                    })
-                  }
-                  onBlur={() => onCommitSearch?.(filters)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') onCommitSearch?.(filters);
-                  }}
-                  placeholder="e.g. 10000000"
-                  className="w-full h-9 px-3 text-xs font-mono-nums bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
-                  Max Budget (Base Units)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={500000}
-                  value={filters.maxPrice ?? ''}
-                  onChange={(e) =>
-                    onChange({
-                      ...filters,
-                      maxPrice: e.target.value ? Number(e.target.value) : null,
-                    })
-                  }
-                  onBlur={() => onCommitSearch?.(filters)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') onCommitSearch?.(filters);
-                  }}
-                  placeholder="e.g. 50000000"
-                  className="w-full h-9 px-3 text-xs font-mono-nums bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              {/* BHK Selection */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs font-medium text-slate-500 mr-1">
-                  BHK:
-                </span>
-                {BHK_CHOICES.map((bhk) => {
-                  const active = filters.bhk.includes(bhk);
-                  return (
-                    <button
-                      key={bhk}
-                      type="button"
-                      onClick={() => toggleBhk(bhk)}
-                      className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors ${
-                        active
-                          ? 'bg-teal-700 border-teal-700 text-white'
-                          : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-                      }`}
-                    >
-                      {bhk}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    min={0}
-                    step={100}
-                    value={filters.minArea ?? ''}
-                    onChange={(e) =>
-                      onChange({
-                        ...filters,
-                        minArea: e.target.value ? Number(e.target.value) : null,
-                      })
-                    }
-                    placeholder="Min sq.ft."
-                    className="w-28 h-8 px-2.5 text-xs font-mono-nums bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700"
-                  />
-                  <span className="text-xs text-slate-400">–</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={100}
-                    value={filters.maxArea ?? ''}
-                    onChange={(e) =>
-                      onChange({
-                        ...filters,
-                        maxArea: e.target.value ? Number(e.target.value) : null,
-                      })
-                    }
-                    placeholder="Max sq.ft."
-                    className="w-28 h-8 px-2.5 text-xs font-mono-nums bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-teal-700"
-                  />
-                </div>
-
-                {onOpenCreateAlert && (
-                  <button
-                    type="button"
-                    onClick={onOpenCreateAlert}
-                    className="xl:hidden h-8 px-3 text-xs font-medium rounded-lg border border-teal-700 bg-teal-50 text-teal-800 inline-flex items-center gap-1.5"
-                  >
-                    <BellPlus className="w-3.5 h-3.5" />
-                    Set Alert
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Compact Status / Reset Line (hidden in ultra-compact split mode unless filters active) */}
-        {(!compact || hasActiveFilters) && (
+        {/* Compact Status / Reset Line (shown in grid/areas mode, hidden in compact split/map mode to stay single-line) */}
+        {!compact && (
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span className="tabular-nums">
               {resultCount} {resultCount === 1 ? 'development' : 'developments'} matching
@@ -1172,7 +1494,8 @@ export const SearchFilterBar: React.FC<SearchFilterBarProps> = ({
             )}
           </div>
         )}
-      </div>
-    </section>
+        </div>
+      </section>
+    </div>
   );
 };

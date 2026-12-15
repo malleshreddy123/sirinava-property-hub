@@ -12,10 +12,10 @@ interface PropertyConfigMatrixProps {
   className?: string;
 }
 
-const STATUS_BADGE_CLASSES: Record<PropertyConfigDisplayRow['status'], string> = {
-  available: 'bg-emerald-50 text-emerald-800 border border-emerald-200/90',
-  limited: 'bg-amber-50 text-amber-800 border border-amber-200/90',
-  sold_out: 'bg-rose-50 text-rose-800 border border-rose-200/90',
+const STATUS_TEXT_CLASSES: Record<PropertyConfigDisplayRow['status'], string> = {
+  available: 'text-emerald-700',
+  limited: 'text-amber-700',
+  sold_out: 'text-rose-600',
 };
 
 export const PropertyConfigMatrix: React.FC<PropertyConfigMatrixProps> = ({
@@ -34,8 +34,8 @@ export const PropertyConfigMatrix: React.FC<PropertyConfigMatrixProps> = ({
   return (
     <div
       onWheel={(e) => e.stopPropagation()}
-      className={`rounded-lg bg-slate-50/90 border border-slate-200/90 divide-y divide-slate-200/75 overflow-y-auto thin-scrollbar ${
-        compact ? 'max-h-[78px]' : 'max-h-[90px]'
+      className={`rounded-xl bg-slate-50/75 border border-slate-200/80 divide-y divide-slate-200/70 overflow-y-auto thin-scrollbar ${
+        compact ? 'max-h-[82px]' : 'max-h-[96px]'
       } ${className}`}
       aria-label={`${property.title} unit configurations, availability, sizes, and prices`}
     >
@@ -43,8 +43,8 @@ export const PropertyConfigMatrix: React.FC<PropertyConfigMatrixProps> = ({
         <div
           key={row.configId}
           title={`${row.fullLabel}${row.facing ? ` · ${row.facing} Facing` : ''} · ${row.statusLabel}`}
-          className={`grid grid-cols-[minmax(0,1fr)_auto_auto_minmax(60px,auto)] items-center gap-2 ${
-            compact ? 'px-2 py-1.5' : 'px-2.5 py-1.5'
+          className={`grid grid-cols-[minmax(0,1fr)_auto_auto_minmax(64px,auto)] items-center gap-2.5 ${
+            compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
           }`}
         >
           <span className="text-xs font-semibold text-slate-900 truncate">
@@ -52,14 +52,14 @@ export const PropertyConfigMatrix: React.FC<PropertyConfigMatrixProps> = ({
           </span>
 
           <span
-            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none whitespace-nowrap shrink-0 ${
-              STATUS_BADGE_CLASSES[row.status]
+            className={`text-[11px] font-semibold leading-none whitespace-nowrap shrink-0 ${
+              STATUS_TEXT_CLASSES[row.status]
             }`}
           >
             {row.statusLabel}
           </span>
 
-          <span className="font-mono-nums text-xs text-slate-700 text-right whitespace-nowrap">
+          <span className="font-mono-nums text-xs text-slate-600 text-right whitespace-nowrap">
             {row.sizeText}
           </span>
 

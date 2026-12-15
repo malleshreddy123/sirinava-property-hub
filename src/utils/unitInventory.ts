@@ -9,6 +9,7 @@ import {
   UnitAvailabilityStatus,
   UnitSellerCategory,
 } from '../types/property';
+import { resolveEffectiveCarpetAreaSqFt } from './carpetAreaCalculator';
 import {
   getCurrencySymbol,
   isCorruptedPriceDisplay,
@@ -379,14 +380,16 @@ export function buildPropertyUnitInventory(
         c.id === (override.configId || base.configId) ||
         c.label.toLowerCase() === (override.configLabel || base.configLabel).toLowerCase()
     );
-    const resolvedCarpet =
-      matchedCfg && matchedCfg.carpetAreaSqFt > 0
-        ? matchedCfg.carpetAreaSqFt
-        : base.carpetAreaSqFt && base.carpetAreaSqFt > 0
-          ? base.carpetAreaSqFt
-          : resolvedPlotYds
-            ? resolvedPlotYds * 9
-            : Math.round(resolvedAreaSqFt * 0.72);
+    const resolvedCarpet = resolveEffectiveCarpetAreaSqFt({
+      carpetAreaSqFt:
+        matchedCfg && matchedCfg.carpetAreaSqFt > 0
+          ? matchedCfg.carpetAreaSqFt
+          : base.carpetAreaSqFt,
+      carpetAreaRooms: matchedCfg?.carpetAreaRooms || base.carpetAreaRooms,
+      superBuiltUpSqFt: resolvedAreaSqFt,
+      plotSizeSqYards: resolvedPlotYds,
+      propertyType: property.propertyType,
+    });
 
     return {
       ...base,
@@ -626,14 +629,17 @@ export function buildPropertyUnitInventory(
       matchedCfg?.allInclusivePrice ||
       property.minPrice ||
       0;
-    const derivedCarpet =
-      matchedCfg && matchedCfg.carpetAreaSqFt > 0
-        ? matchedCfg.carpetAreaSqFt
-        : matchingBuilderUnit?.carpetAreaSqFt && matchingBuilderUnit.carpetAreaSqFt > 0
-          ? matchingBuilderUnit.carpetAreaSqFt
-          : plotYds
-            ? plotYds * 9
-            : Math.round(areaSqFt * 0.72);
+    const derivedCarpet = resolveEffectiveCarpetAreaSqFt({
+      carpetAreaSqFt:
+        matchedCfg && matchedCfg.carpetAreaSqFt > 0
+          ? matchedCfg.carpetAreaSqFt
+          : matchingBuilderUnit?.carpetAreaSqFt,
+      carpetAreaRooms:
+        matchedCfg?.carpetAreaRooms || matchingBuilderUnit?.carpetAreaRooms,
+      superBuiltUpSqFt: areaSqFt,
+      plotSizeSqYards: plotYds,
+      propertyType: property.propertyType,
+    });
     units.push({
       id: p.id,
       propertyId: property.id,

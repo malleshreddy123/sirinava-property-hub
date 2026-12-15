@@ -5,20 +5,20 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
-  Eye,
-  Grid3X3,
   Image as ImageIcon,
   Layers,
   Loader2,
   Maximize2,
   RotateCw,
   Ruler,
-  ScanLine,
+  Sparkles,
   View,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
+  CarpetAreaRoom,
+  CarpetAreaSource,
   FlatConfig,
   FloorPlanLayoutAnalysis,
   PropertyMediaItem,
@@ -28,8 +28,12 @@ import {
 } from '../types/property';
 import { FloorPlanAiAnalysisPanel } from './FloorPlanAiAnalysisPanel';
 import {
+  CarpetAreaCalculationResult,
   collectFloorPlanImagesForConfig,
+  detectDrawingRoomsWithCache,
   formatCarpetEfficiency,
+  getCachedCarpetAreaResult,
+  resolveEffectiveCarpetAreaSqFt,
 } from '../utils/carpetAreaCalculator';
 import {
   buildSimilarFloorPlanGroups,
@@ -37,14 +41,24 @@ import {
   SimilarFloorPlanGroup,
 } from '../utils/floorPlanGrouping';
 import {
-  BlueprintRoom,
-  FixtureType,
+  AreaDisplayUnit,
+  formatAreaByUnit,
+  formatDimensionsByUnit,
   generateUnitFloorPlanLayout,
-  RoomCategory,
 } from '../utils/floorPlanLayout';
+import {
+  FloorPlan3DCanvas,
+  FloorPlan3DCanvasHandle,
+} from './FloorPlan3DCanvas';
+import {
+  ExactDrawingInteractiveOverlay,
+  FloorPlanShowcaseModal,
+  FloorPlanViewMode,
+} from './FloorPlanShowcaseModal';
+import { handleScrollChaining, SUB_SCROLLER_CLASS } from '../utils/scrollChaining';
 
 export type FloorLevelFilter = 'Ground Floor' | 'First Floor' | 'Second Floor';
-type ViewerDisplayMode = 'blueprint' | 'brochure';
+type ViewerDisplayMode = FloorPlanViewMode;
 type SidebarTab = 'rooms' | 'units';
 
 interface InteractiveFloorPlanViewerProps {
@@ -74,368 +88,12 @@ interface InteractiveFloorPlanViewerProps {
     configId: string,
     analysis: FloorPlanLayoutAnalysis
   ) => void | Promise<void>;
-}
-
-const CATEGORY_FILL: Record<RoomCategory, { fill: string; selectedFill: string; label: string }> = {
-  living: {
-    fill: '#F8FAFC',
-    selectedFill: '#CCFBF1',
-    label: 'Living & Dining',
-  },
-  bedroom: {
-    fill: '#FFFFFF',
-    selectedFill: '#CCFBF1',
-    label: 'Bedroom Suite',
-  },
-  kitchen: {
-    fill: '#F8FAFC',
-    selectedFill: '#CCFBF1',
-    label: 'Kitchen',
-  },
-  bathroom: {
-    fill: '#F1F5F9',
-    selectedFill: '#CCFBF1',
-    label: 'Bathroom',
-  },
-  balcony: {
-    fill: '#F0FDFA',
-    selectedFill: '#99F6E4',
-    label: 'Balcony / Deck',
-  },
-  utility: {
-    fill: '#F1F5F9',
-    selectedFill: '#CCFBF1',
-    label: 'Utility / Service',
-  },
-  circulation: {
-    fill: '#F8FAFC',
-    selectedFill: '#CCFBF1',
-    label: 'Foyer / Circulation',
-  },
-  specialty: {
-    fill: '#FFFFFF',
-    selectedFill: '#CCFBF1',
-    label: 'Study / Media',
-  },
-  site: {
-    fill: '#F0FDFA',
-    selectedFill: '#99F6E4',
-    label: 'Buildable Plot',
-  },
-};
-
-function renderRoomFixtures(room: BlueprintRoom, selected: boolean) {
-  const stroke = selected ? '#0F766E' : '#94A3B8';
-  const subtle = selected ? '#14B8A6' : '#CBD5E1';
-  const { x, y, width, height, fixtureType } = room;
-
-  if (width < 46 || height < 40) return null;
-
-  switch (fixtureType as FixtureType) {
-    case 'bed_master':
-    case 'bed_single': {
-      const bw = Math.min(width * 0.56, fixtureType === 'bed_master' ? 74 : 58);
-      const bh = Math.min(height * 0.58, fixtureType === 'bed_master' ? 84 : 72);
-      const bx = x + (width - bw) / 2;
-      const by = y + 10;
-      const pillowW = (bw - 10) / 2;
-      return (
-        <g pointerEvents="none" opacity={0.75}>
-          <rect
-            x={bx}
-            y={by}
-            width={bw}
-            height={bh}
-            rx={3}
-            fill="none"
-            stroke={stroke}
-            strokeWidth={1.1}
-          />
-          <rect
-            x={bx + 3}
-            y={by + 3}
-            width={pillowW}
-            height={11}
-            rx={2}
-            fill="none"
-            stroke={subtle}
-            strokeWidth={1}
-          />
-          <rect
-            x={bx + bw - pillowW - 3}
-            y={by + 3}
-            width={pillowW}
-            height={11}
-            rx={2}
-            fill="none"
-            stroke={subtle}
-            strokeWidth={1}
-          />
-          <line
-            x1={bx}
-            y1={by + bh * 0.35}
-            x2={bx + bw}
-            y2={by + bh * 0.35}
-            stroke={subtle}
-            strokeWidth={0.9}
-          />
-        </g>
-      );
-    }
-    case 'sofa_dining': {
-      const sofaW = Math.min(width * 0.52, 86);
-      const sofaX = x + 14;
-      const sofaY = y + 14;
-      const tableR = Math.min(width, height) * 0.14;
-      const diningCx = x + width * 0.7;
-      const diningCy = y + height * 0.32;
-      return (
-        <g pointerEvents="none" opacity={0.75}>
-          <rect
-            x={sofaX}
-            y={sofaY}
-            width={sofaW}
-            height={22}
-            rx={3}
-            fill="none"
-            stroke={stroke}
-            strokeWidth={1.1}
-          />
-          <rect
-            x={sofaX + 8}
-            y={sofaY + 30}
-            width={sofaW * 0.65}
-            height={14}
-            rx={2}
-            fill="none"
-            stroke={subtle}
-            strokeWidth={1}
-          />
-          {width > 150 && (
-            <g>
-              <circle
-                cx={diningCx}
-                cy={diningCy}
-                r={Math.max(12, Math.min(20, tableR))}
-                fill="none"
-                stroke={stroke}
-                strokeWidth={1.1}
-              />
-              <circle
-                cx={diningCx - 20}
-                cy={diningCy}
-                r={4}
-                fill="none"
-                stroke={subtle}
-                strokeWidth={1}
-              />
-              <circle
-                cx={diningCx + 20}
-                cy={diningCy}
-                r={4}
-                fill="none"
-                stroke={subtle}
-                strokeWidth={1}
-              />
-            </g>
-          )}
-        </g>
-      );
-    }
-    case 'kitchen': {
-      const counterDepth = 16;
-      return (
-        <g pointerEvents="none" opacity={0.75}>
-          <path
-            d={`M ${x + 4} ${y + height - 4} L ${x + 4} ${y + 4} L ${x + width - 4} ${y + 4} L ${x + width - 4} ${y + 4 + counterDepth} L ${x + 4 + counterDepth} ${y + 4 + counterDepth} L ${x + 4 + counterDepth} ${y + height - 4} Z`}
-            fill="none"
-            stroke={stroke}
-            strokeWidth={1}
-          />
-          <rect
-            x={x + width * 0.45}
-            y={y + 7}
-            width={18}
-            height={10}
-            rx={1.5}
-            fill="none"
-            stroke={subtle}
-            strokeWidth={1}
-          />
-          <circle
-            cx={x + 12}
-            cy={y + height * 0.45}
-            r={3.5}
-            fill="none"
-            stroke={subtle}
-            strokeWidth={1}
-          />
-          <circle
-            cx={x + 12}
-            cy={y + height * 0.58}
-            r={3.5}
-            fill="none"
-            stroke={subtle}
-            strokeWidth={1}
-          />
-        </g>
-      );
-    }
-    case 'bath': {
-      return (
-        <g pointerEvents="none" opacity={0.7}>
-          <rect
-            x={x + 6}
-            y={y + 6}
-            width={Math.min(24, width * 0.38)}
-            height={12}
-            rx={2}
-            fill="none"
-            stroke={stroke}
-            strokeWidth={1}
-          />
-          <ellipse
-            cx={x + width - 16}
-            cy={y + height - 18}
-            rx={7}
-            ry={10}
-            fill="none"
-            stroke={subtle}
-            strokeWidth={1}
-          />
-        </g>
-      );
-    }
-    case 'balcony': {
-      const steps = Math.max(3, Math.floor(width / 26));
-      return (
-        <g pointerEvents="none" opacity={0.45}>
-          {Array.from({ length: steps }).map((_, idx) => {
-            const lx = x + ((idx + 1) * width) / (steps + 1);
-            return (
-              <line
-                key={idx}
-                x1={lx}
-                y1={y + 4}
-                x2={lx}
-                y2={y + height - 4}
-                stroke={subtle}
-                strokeWidth={0.8}
-                strokeDasharray="3 3"
-              />
-            );
-          })}
-        </g>
-      );
-    }
-    case 'home_theater': {
-      return (
-        <g pointerEvents="none" opacity={0.75}>
-          <line
-            x1={x + 14}
-            y1={y + 10}
-            x2={x + width - 14}
-            y2={y + 10}
-            stroke={stroke}
-            strokeWidth={2.5}
-          />
-          <rect
-            x={x + width * 0.22}
-            y={y + height * 0.55}
-            width={width * 0.56}
-            height={18}
-            rx={3}
-            fill="none"
-            stroke={subtle}
-            strokeWidth={1.1}
-          />
-        </g>
-      );
-    }
-    case 'study': {
-      return (
-        <g pointerEvents="none" opacity={0.75}>
-          <rect
-            x={x + 10}
-            y={y + 10}
-            width={Math.min(64, width * 0.5)}
-            height={18}
-            rx={2}
-            fill="none"
-            stroke={stroke}
-            strokeWidth={1}
-          />
-          <circle
-            cx={x + 10 + Math.min(32, width * 0.25)}
-            cy={y + 38}
-            r={7}
-            fill="none"
-            stroke={subtle}
-            strokeWidth={1}
-          />
-        </g>
-      );
-    }
-    default:
-      return null;
-  }
-}
-
-function renderDoorArc(room: BlueprintRoom, selected: boolean) {
-  if (room.doorSide === 'none' || room.category === 'site') return null;
-  const radius = Math.min(22, Math.min(room.width, room.height) * 0.28);
-  if (radius < 10) return null;
-  const stroke = selected ? '#0F766E' : '#64748B';
-
-  if (room.doorSide === 'left') {
-    const sx = room.x;
-    const sy = room.y + Math.min(18, room.height * 0.25);
-    return (
-      <g pointerEvents="none" opacity={0.8}>
-        <line x1={sx} y1={sy} x2={sx + radius} y2={sy} stroke={stroke} strokeWidth={1.2} />
-        <path
-          d={`M ${sx + radius} ${sy} A ${radius} ${radius} 0 0 1 ${sx} ${sy + radius}`}
-          fill="none"
-          stroke={stroke}
-          strokeWidth={0.85}
-          strokeDasharray="2.5 2"
-        />
-      </g>
-    );
-  }
-  if (room.doorSide === 'top') {
-    const sx = room.x + Math.min(20, room.width * 0.25);
-    const sy = room.y;
-    return (
-      <g pointerEvents="none" opacity={0.8}>
-        <line x1={sx} y1={sy} x2={sx} y2={sy + radius} stroke={stroke} strokeWidth={1.2} />
-        <path
-          d={`M ${sx} ${sy + radius} A ${radius} ${radius} 0 0 0 ${sx + radius} ${sy}`}
-          fill="none"
-          stroke={stroke}
-          strokeWidth={0.85}
-          strokeDasharray="2.5 2"
-        />
-      </g>
-    );
-  }
-  if (room.doorSide === 'right') {
-    const sx = room.x + room.width;
-    const sy = room.y + Math.min(18, room.height * 0.25);
-    return (
-      <g pointerEvents="none" opacity={0.8}>
-        <line x1={sx} y1={sy} x2={sx - radius} y2={sy} stroke={stroke} strokeWidth={1.2} />
-        <path
-          d={`M ${sx - radius} ${sy} A ${radius} ${radius} 0 0 0 ${sx} ${sy + radius}`}
-          fill="none"
-          stroke={stroke}
-          strokeWidth={0.85}
-          strokeDasharray="2.5 2"
-        />
-      </g>
-    );
-  }
-  return null;
+  onSaveScannedCarpetRooms?: (
+    configId: string,
+    carpetAreaSqFt: number,
+    rooms: CarpetAreaRoom[],
+    source: CarpetAreaSource
+  ) => void | Promise<void>;
 }
 
 export const InteractiveFloorPlanViewer: React.FC<
@@ -464,6 +122,7 @@ export const InteractiveFloorPlanViewer: React.FC<
   onOpenVirtualTour,
   onOpenMortgageForConfig,
   onSaveConfigAnalysis,
+  onSaveScannedCarpetRooms,
 }) => {
   const isPlot = propertyType === 'Plot';
   const isVilla = propertyType === 'Villa';
@@ -475,37 +134,24 @@ export const InteractiveFloorPlanViewer: React.FC<
 
   const selectedConfig = flatConfigs[selectedIndex] || flatConfigs[0];
 
-  const [displayMode, setDisplayMode] = useState<ViewerDisplayMode>(() =>
-    matchingFloorPlanImage ? 'brochure' : 'blueprint'
-  );
-  const [manualModeOverride, setManualModeOverride] =
-    useState<ViewerDisplayMode | null>(null);
+  const [displayMode, setDisplayMode] = useState<ViewerDisplayMode>('3d');
+  const [displayUnit, setDisplayUnit] = useState<AreaDisplayUnit>('sqft');
+  const [studioOpen, setStudioOpen] = useState<boolean>(false);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('rooms');
   const [similarTowerFilter, setSimilarTowerFilter] = useState<string>('all');
   const [zoom, setZoom] = useState<number>(1);
   const [rotationDeg, setRotationDeg] = useState<number>(0);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [showDimensions, setShowDimensions] = useState<boolean>(true);
-  const [showFixtures, setShowFixtures] = useState<boolean>(true);
-  const [showGrid, setShowGrid] = useState<boolean>(true);
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
   const [hoveredRoomId, setHoveredRoomId] = useState<string | null>(null);
+  const [scannedByPlanKey, setScannedByPlanKey] = useState<
+    Record<string, CarpetAreaCalculationResult>
+  >({});
+  const [isScanningDrawing, setIsScanningDrawing] = useState<boolean>(false);
+  const [drawingScanError, setDrawingScanError] = useState<string | null>(null);
+  const autoScanAttemptedRef = useRef<Set<string>>(new Set());
 
-  const dragRef = useRef<{
-    active: boolean;
-    startX: number;
-    startY: number;
-    originX: number;
-    originY: number;
-    moved: boolean;
-  }>({
-    active: false,
-    startX: 0,
-    startY: 0,
-    originX: 0,
-    originY: 0,
-    moved: false,
-  });
+  const threeCanvasRef = useRef<FloorPlan3DCanvasHandle | null>(null);
 
   // Reset viewport framing cleanly when switching unit, configuration, or level
   useEffect(() => {
@@ -515,18 +161,12 @@ export const InteractiveFloorPlanViewer: React.FC<
     setHoveredRoomId(null);
   }, [selectedConfig?.id, selectedUnitId, selectedFloorLevel]);
 
-  // Default to the exact unit floor plan drawing whenever available unless user manually pinned blueprint
+  // If brochure mode was active and the newly selected variant has no uploaded plan image, fall back cleanly to 3D
   useEffect(() => {
-    if (!matchingFloorPlanImage) {
-      setDisplayMode('blueprint');
-      return;
+    if (displayMode === 'brochure' && !matchingFloorPlanImage) {
+      setDisplayMode('3d');
     }
-    if (manualModeOverride === 'blueprint') {
-      setDisplayMode('blueprint');
-    } else {
-      setDisplayMode('brochure');
-    }
-  }, [matchingFloorPlanImage, manualModeOverride]);
+  }, [displayMode, matchingFloorPlanImage]);
 
   const similarGroups = useMemo<SimilarFloorPlanGroup[]>(
     () =>
@@ -606,14 +246,130 @@ export const InteractiveFloorPlanViewer: React.FC<
     });
   }, [activeGroup, similarTowerFilter]);
 
+  const planScanKey =
+    selectedConfig && matchingFloorPlanImage
+      ? `${selectedConfig.id}::${matchingFloorPlanImage}`
+      : '';
+
+  const effectiveSelectedConfig = useMemo(() => {
+    if (!selectedConfig) return selectedConfig;
+    const savedHasBounds = Boolean(
+      selectedConfig.carpetAreaRooms?.some(
+        (r) =>
+          Boolean(r.bounds) &&
+          r.bounds!.xMax > r.bounds!.xMin &&
+          r.bounds!.yMax > r.bounds!.yMin
+      )
+    );
+    if (savedHasBounds) return selectedConfig;
+
+    const cachedScan =
+      (planScanKey ? scannedByPlanKey[planScanKey] : undefined) ||
+      (matchingFloorPlanImage
+        ? getCachedCarpetAreaResult(matchingFloorPlanImage, selectedConfig.label)
+        : null);
+
+    if (cachedScan?.rooms?.length) {
+      return {
+        ...selectedConfig,
+        carpetAreaSqFt: cachedScan.carpetAreaSqFt || selectedConfig.carpetAreaSqFt,
+        carpetAreaRooms: cachedScan.rooms,
+        carpetAreaSource: cachedScan.source || selectedConfig.carpetAreaSource,
+      };
+    }
+
+    return selectedConfig;
+  }, [selectedConfig, planScanKey, scannedByPlanKey, matchingFloorPlanImage]);
+
   const blueprint = useMemo(() => {
-    if (!selectedConfig) return null;
+    if (!effectiveSelectedConfig) return null;
     return generateUnitFloorPlanLayout(
-      selectedConfig,
+      effectiveSelectedConfig,
       propertyType,
       isVilla ? selectedFloorLevel : undefined
     );
-  }, [selectedConfig, propertyType, isVilla, selectedFloorLevel]);
+  }, [effectiveSelectedConfig, propertyType, isVilla, selectedFloorLevel]);
+
+  const hasBlueprintImageBounds = useMemo(
+    () =>
+      Boolean(
+        blueprint?.rooms.some(
+          (r) =>
+            Boolean(r.imageBounds) &&
+            r.imageBounds!.xMax > r.imageBounds!.xMin &&
+            r.imageBounds!.yMax > r.imageBounds!.yMin
+        )
+      ),
+    [blueprint]
+  );
+
+  const handleScanExactDrawing = async (forceRefresh = false) => {
+    if (!selectedConfig || !matchingFloorPlanImage || isPlot) return;
+    const cfgImages = collectFloorPlanImagesForConfig(
+      selectedConfig,
+      floorPlanMedia,
+      propertyType
+    );
+    const urls = [
+      matchingFloorPlanImage,
+      ...cfgImages.filter((u) => u !== matchingFloorPlanImage),
+    ].slice(0, 4);
+
+    const key = `${selectedConfig.id}::${matchingFloorPlanImage}`;
+    setIsScanningDrawing(true);
+    setDrawingScanError(null);
+    try {
+      const result = await detectDrawingRoomsWithCache({
+        imageUrls: urls,
+        unitLabel: selectedConfig.label,
+        bhk: selectedConfig.bhk,
+        superBuiltUpSqFt: selectedConfig.superBuiltUpSqFt,
+        propertyType,
+        forceRefresh,
+      });
+      setScannedByPlanKey((prev) => ({ ...prev, [key]: result }));
+      if (result.rooms?.length && onSaveScannedCarpetRooms) {
+        await onSaveScannedCarpetRooms(
+          selectedConfig.id,
+          result.carpetAreaSqFt,
+          result.rooms,
+          result.source
+        );
+      }
+    } catch (err) {
+      setDrawingScanError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to detect room highlights on this drawing.'
+      );
+    } finally {
+      setIsScanningDrawing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (
+      !matchingFloorPlanImage ||
+      !selectedConfig ||
+      isPlot ||
+      hasBlueprintImageBounds
+    ) {
+      return;
+    }
+    const key = `${selectedConfig.id}::${matchingFloorPlanImage}`;
+    if (autoScanAttemptedRef.current.has(key)) return;
+    autoScanAttemptedRef.current.add(key);
+    void handleScanExactDrawing(false);
+  }, [
+    matchingFloorPlanImage,
+    selectedConfig?.id,
+    isPlot,
+    hasBlueprintImageBounds,
+  ]);
+
+  useEffect(() => {
+    setDrawingScanError(null);
+  }, [selectedConfig?.id, matchingFloorPlanImage]);
 
   const activeRoom = useMemo(() => {
     if (!blueprint) return null;
@@ -635,12 +391,28 @@ export const InteractiveFloorPlanViewer: React.FC<
     floorPlanMedia,
     propertyType
   );
+  const resolvedDisplayedCarpetSqFt =
+    blueprint.carpetAreaSqFt > 0
+      ? blueprint.carpetAreaSqFt
+      : resolveEffectiveCarpetAreaSqFt({
+          carpetAreaSqFt:
+            effectiveSelectedConfig?.carpetAreaSqFt ?? selectedConfig.carpetAreaSqFt,
+          carpetAreaRooms:
+            effectiveSelectedConfig?.carpetAreaRooms ?? selectedConfig.carpetAreaRooms,
+          superBuiltUpSqFt: selectedConfig.superBuiltUpSqFt,
+          plotSizeSqYards: selectedConfig.plotSizeSqYards,
+          propertyType,
+        });
   const efficiencyPct = formatCarpetEfficiency(
-    selectedConfig.carpetAreaSqFt,
+    resolvedDisplayedCarpetSqFt,
     selectedConfig.superBuiltUpSqFt
   );
 
   const handleResetView = () => {
+    if (displayMode === '3d') {
+      threeCanvasRef.current?.resetView();
+      return;
+    }
     setZoom(1);
     setRotationDeg(0);
     setPan({ x: 0, y: 0 });
@@ -650,37 +422,6 @@ export const InteractiveFloorPlanViewer: React.FC<
     if (flatConfigs.length <= 1) return;
     const nextIdx = (selectedIndex + delta + flatConfigs.length) % flatConfigs.length;
     onSelectConfig(flatConfigs[nextIdx].id);
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement;
-    if (target.closest('button')) return;
-    dragRef.current = {
-      active: true,
-      startX: e.clientX,
-      startY: e.clientY,
-      originX: pan.x,
-      originY: pan.y,
-      moved: false,
-    };
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current.active) return;
-    const dx = e.clientX - dragRef.current.startX;
-    const dy = e.clientY - dragRef.current.startY;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
-      dragRef.current.moved = true;
-    }
-    setPan({
-      x: dragRef.current.originX + dx,
-      y: dragRef.current.originY + dy,
-    });
-  };
-
-  const handlePointerUp = () => {
-    dragRef.current.active = false;
   };
 
   const compassDeg = (blueprint.facingAngleDeg + rotationDeg) % 360;
@@ -1000,7 +741,7 @@ export const InteractiveFloorPlanViewer: React.FC<
             <div>
               <p className="text-[11px] text-slate-500">Carpet Area</p>
               <p className="font-mono-nums text-sm font-semibold text-slate-950">
-                {selectedConfig.carpetAreaSqFt.toLocaleString()} sq.ft.
+                {resolvedDisplayedCarpetSqFt.toLocaleString()} sq.ft.
               </p>
               <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                 {efficiencyPct && (
@@ -1159,106 +900,100 @@ export const InteractiveFloorPlanViewer: React.FC<
 
         {/* Interactive Canvas Control Toolbar */}
         <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
-          {/* Left: View Mode Switcher */}
+          {/* Left: View Mode Switcher (3D / Plan Drawing) */}
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="inline-flex items-center p-0.5 bg-slate-200/70 rounded-lg">
-              {matchingFloorPlanImage && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setManualModeOverride('brochure');
-                    setDisplayMode('brochure');
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    displayMode === 'brochure'
-                      ? 'bg-white text-slate-950 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-950'
-                  }`}
-                >
-                  <ImageIcon className="w-3.5 h-3.5 text-teal-700" />
-                  {selectedUnit ? 'Exact Unit Plan' : 'Exact Floor Plan'}
-                </button>
-              )}
               <button
                 type="button"
-                onClick={() => {
-                  setManualModeOverride('blueprint');
-                  setDisplayMode('blueprint');
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  displayMode === 'blueprint'
-                    ? 'bg-white text-slate-950 shadow-sm'
+                onClick={() => setDisplayMode('3d')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  displayMode === '3d'
+                    ? 'bg-[#0071BC] text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-950'
                 }`}
               >
-                <Layers className="w-3.5 h-3.5 text-teal-700" />
-                Interactive Blueprint
+                <Layers className="w-3.5 h-3.5" />
+                3D Plan
               </button>
+              {matchingFloorPlanImage && (
+                <button
+                  type="button"
+                  onClick={() => setDisplayMode('brochure')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    displayMode === 'brochure'
+                      ? 'bg-[#0071BC] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-950'
+                  }`}
+                >
+                  <ImageIcon
+                    className={`w-3.5 h-3.5 ${
+                      displayMode === 'brochure' ? 'text-white' : 'text-teal-700'
+                    }`}
+                  />
+                  {selectedUnit ? 'Exact Unit Plan' : 'Exact Drawing'}
+                </button>
+              )}
             </div>
 
-            {displayMode === 'blueprint' && (
-              <div className="hidden sm:flex items-center gap-1 ml-1">
-                <button
-                  type="button"
-                  onClick={() => setShowDimensions((v) => !v)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                    showDimensions
-                      ? 'bg-teal-50 border-teal-200 text-teal-900'
-                      : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <ScanLine className="w-3 h-3" />
-                  Dimensions
-                </button>
-                {!isPlot && (
-                  <button
-                    type="button"
-                    onClick={() => setShowFixtures((v) => !v)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                      showFixtures
-                        ? 'bg-teal-50 border-teal-200 text-teal-900'
-                        : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Eye className="w-3 h-3" />
-                    Fixtures
-                  </button>
+            {matchingFloorPlanImage && !isPlot && (displayMode === 'brochure' || isScanningDrawing || !hasBlueprintImageBounds) && (
+              <button
+                type="button"
+                disabled={isScanningDrawing}
+                onClick={() => void handleScanExactDrawing(hasBlueprintImageBounds)}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 bg-white text-slate-700 hover:text-[#0071BC] hover:border-[#0071BC]/40 disabled:opacity-60 transition-colors whitespace-nowrap ml-1"
+              >
+                {isScanningDrawing ? (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin text-[#0071BC]" />
+                    Syncing Drawing...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3 h-3 text-[#0071BC]" />
+                    {displayMode === 'brochure'
+                      ? hasBlueprintImageBounds
+                        ? 'Re-scan Highlights'
+                        : 'Detect Room Highlights'
+                      : 'Sync to Exact Drawing'}
+                  </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setShowGrid((v) => !v)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                    showGrid
-                      ? 'bg-teal-50 border-teal-200 text-teal-900'
-                      : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Grid3X3 className="w-3 h-3" />
-                  Grid
-                </button>
-              </div>
+              </button>
             )}
           </div>
 
-          {/* Right: Zoom, Rotate, Reset, Virtual Tour */}
+          {/* Right: Zoom, Rotate, Reset, Studio Full Screen, 360° Tour */}
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="inline-flex items-center border border-slate-200 rounded-lg bg-white">
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.max(0.75, Number((z - 0.25).toFixed(2))))}
-                disabled={zoom <= 0.75}
+                onClick={() => {
+                  if (displayMode === '3d') {
+                    threeCanvasRef.current?.zoomOut();
+                  } else {
+                    setZoom((z) => Math.max(0.75, Number((z - 0.25).toFixed(2))));
+                  }
+                }}
+                disabled={displayMode !== '3d' && zoom <= 0.75}
                 aria-label="Zoom out floor plan"
                 className="p-1.5 text-slate-600 hover:text-slate-950 disabled:opacity-40"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="px-2 text-[11px] font-mono-nums text-slate-700 min-w-[3rem] text-center">
-                {Math.round(zoom * 100)}%
-              </span>
+              {displayMode !== '3d' && (
+                <span className="px-2 text-[11px] font-mono-nums text-slate-700 min-w-[3rem] text-center">
+                  {Math.round(zoom * 100)}%
+                </span>
+              )}
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
-                disabled={zoom >= 2.5}
+                onClick={() => {
+                  if (displayMode === '3d') {
+                    threeCanvasRef.current?.zoomIn();
+                  } else {
+                    setZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))));
+                  }
+                }}
+                disabled={displayMode !== '3d' && zoom >= 2.5}
                 aria-label="Zoom in floor plan"
                 className="p-1.5 text-slate-600 hover:text-slate-950 disabled:opacity-40"
               >
@@ -1266,43 +1001,34 @@ export const InteractiveFloorPlanViewer: React.FC<
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setRotationDeg((deg) => (deg + 90) % 360)}
-              aria-label="Rotate floor plan 90 degrees"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <RotateCw className="w-3.5 h-3.5" />
-              Rotate
-            </button>
-
-            {(zoom !== 1 || rotationDeg !== 0 || pan.x !== 0 || pan.y !== 0) && (
+            {displayMode !== '3d' && (
               <button
                 type="button"
-                onClick={handleResetView}
-                className="px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
-              >
-                Reset
-              </button>
-            )}
-
-            {matchingFloorPlanImage && (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenLightbox(
-                    matchingFloorPlanImage,
-                    `${selectedConfig.label} Floor Plan${
-                      isVilla || hasVillaFloorLevels ? ` · ${selectedFloorLevel}` : ''
-                    }`
-                  )
-                }
+                onClick={() => setRotationDeg((deg) => (deg + 90) % 360)}
+                aria-label="Rotate floor plan 90 degrees"
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
               >
-                <Maximize2 className="w-3.5 h-3.5" />
-                Full Screen
+                <RotateCw className="w-3.5 h-3.5" />
+                Rotate
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={handleResetView}
+              className="px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
+            >
+              Reset
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStudioOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              Full Screen
+            </button>
 
             {!isPlot && (
               <button
@@ -1311,388 +1037,21 @@ export const InteractiveFloorPlanViewer: React.FC<
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-teal-800 bg-white border border-teal-200 hover:bg-teal-50 rounded-lg transition-colors whitespace-nowrap"
               >
                 <View className="w-3.5 h-3.5" />
-                3D / 360° Tour
+                360° Tour
               </button>
             )}
           </div>
         </div>
 
-        {/* 3. Main 2-Column Interactive Workspace: Viewport + Room Schedule */}
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_285px]">
-          {/* Left Interactive Drafting / Drawing Canvas */}
-          <div className="relative bg-[#FAFBFD] border-b lg:border-b-0 lg:border-r border-slate-200 overflow-hidden select-none">
-            {/* Subtle CAD Grid overlay */}
-            {displayMode === 'blueprint' && showGrid && (
-              <div
-                aria-hidden="true"
-                className="absolute inset-0 pointer-events-none opacity-60"
-                style={{
-                  backgroundImage:
-                    'linear-gradient(to right, #E2E8F0 1px, transparent 1px), linear-gradient(to bottom, #E2E8F0 1px, transparent 1px)',
-                  backgroundSize: '28px 28px',
-                }}
-              />
-            )}
-
-            {/* Top-left Orientation Compass & Scale Readout */}
-            <div className="relative z-10 flex items-center justify-between px-4 pt-3 pointer-events-none">
-              <div className="text-[11px] text-slate-600 font-medium bg-white/90 backdrop-blur-xs border border-slate-200 rounded-md px-2.5 py-1">
-                <span>{blueprint.scaleLabel}</span>
-                {rotationDeg !== 0 && (
-                  <span className="font-mono-nums text-slate-400 ml-1.5">
-                    · {rotationDeg}°
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2 bg-white/90 backdrop-blur-xs border border-slate-200 rounded-md px-2.5 py-1 text-[11px] text-slate-700">
-                <Compass
-                  className="w-3.5 h-3.5 text-teal-700 transition-transform duration-200"
-                  style={{ transform: `rotate(${compassDeg}deg)` }}
-                />
-                <span className="font-medium">{selectedConfig.facing} Facing</span>
-              </div>
-            </div>
-
-            {/* Interactive Pan / Zoom / Rotate Viewport */}
-            <div
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerLeave={handlePointerUp}
-              className="relative h-[420px] sm:h-[460px] w-full flex items-center justify-center overflow-hidden cursor-grab active:cursor-grabbing p-3 sm:p-5"
-            >
-              <div
-                className="w-full h-full flex items-center justify-center transition-transform duration-150 ease-out"
-                style={{
-                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotationDeg}deg)`,
-                }}
-              >
-                {displayMode === 'brochure' && matchingFloorPlanImage ? (
-                  <img
-                    src={matchingFloorPlanImage}
-                    alt={`${
-                      selectedUnit
-                        ? `Unit ${selectedUnit.unitNumber} (${selectedConfig.label})`
-                        : selectedConfig.label
-                    } exact floor plan`}
-                    referrerPolicy="no-referrer"
-                    draggable={false}
-                    className="max-w-full max-h-full object-contain rounded shadow-sm bg-white"
-                  />
-                ) : (
-                  <svg
-                    viewBox={`0 0 ${blueprint.canvasWidth} ${blueprint.canvasHeight}`}
-                    className="w-full h-full max-h-full"
-                    role="img"
-                    aria-label={`${selectedConfig.label} interactive floor plan`}
-                  >
-                    {/* Plot Facing Road Corridor (when Open Plot) */}
-                    {isPlot && (
-                      <g>
-                        <rect
-                          x={blueprint.outerFrame.x - 40}
-                          y={blueprint.outerFrame.y + blueprint.outerFrame.height + 10}
-                          width={blueprint.outerFrame.width + 80}
-                          height={44}
-                          fill="#E2E8F0"
-                          stroke="#CBD5E1"
-                          strokeWidth={1}
-                        />
-                        <line
-                          x1={blueprint.outerFrame.x - 20}
-                          y1={blueprint.outerFrame.y + blueprint.outerFrame.height + 32}
-                          x2={blueprint.outerFrame.x + blueprint.outerFrame.width + 20}
-                          y2={blueprint.outerFrame.y + blueprint.outerFrame.height + 32}
-                          stroke="#94A3B8"
-                          strokeWidth={1.5}
-                          strokeDasharray="10 8"
-                        />
-                        <text
-                          x={blueprint.canvasWidth / 2}
-                          y={blueprint.outerFrame.y + blueprint.outerFrame.height + 36}
-                          textAnchor="middle"
-                          fontSize={11}
-                          fontWeight={600}
-                          fill="#334155"
-                        >
-                          {blueprint.roadWidthFt || 40} FT APPROACH ROAD ({selectedConfig.facing.toUpperCase()} FACING)
-                        </text>
-                        {blueprint.isCornerUnit && (
-                          <g>
-                            <rect
-                              x={blueprint.outerFrame.x + blueprint.outerFrame.width + 10}
-                              y={blueprint.outerFrame.y - 20}
-                              width={40}
-                              height={blueprint.outerFrame.height + 74}
-                              fill="#E2E8F0"
-                              stroke="#CBD5E1"
-                              strokeWidth={1}
-                            />
-                            <text
-                              x={blueprint.outerFrame.x + blueprint.outerFrame.width + 30}
-                              y={blueprint.outerFrame.y + blueprint.outerFrame.height / 2}
-                              textAnchor="middle"
-                              fontSize={10}
-                              fontWeight={600}
-                              fill="#334155"
-                              transform={`rotate(-90 ${blueprint.outerFrame.x + blueprint.outerFrame.width + 30} ${blueprint.outerFrame.y + blueprint.outerFrame.height / 2})`}
-                            >
-                              CORNER SIDE ROAD
-                            </text>
-                          </g>
-                        )}
-                      </g>
-                    )}
-
-                    {/* Outer Structural Slab Shadow / Frame */}
-                    <rect
-                      x={blueprint.outerFrame.x - 4}
-                      y={blueprint.outerFrame.y - 4}
-                      width={blueprint.outerFrame.width + 8}
-                      height={blueprint.outerFrame.height + 8}
-                      fill="#FFFFFF"
-                      stroke="#0F172A"
-                      strokeWidth={4}
-                      rx={2}
-                    />
-
-                    {/* Individual Rooms */}
-                    {blueprint.rooms.map((room) => {
-                      const isSelected = selectedRoomId === room.id;
-                      const isHovered = hoveredRoomId === room.id;
-                      const highlighted = isSelected || isHovered;
-                      const style = CATEGORY_FILL[room.category];
-                      const cx = room.x + room.width / 2;
-                      const cy = room.y + room.height / 2;
-                      const compact = room.width < 95 || room.height < 64;
-
-                      return (
-                        <g
-                          key={room.id}
-                          onClick={() => {
-                            if (dragRef.current.moved) return;
-                            setSelectedRoomId((prev) =>
-                              prev === room.id ? null : room.id
-                            );
-                          }}
-                          onMouseEnter={() => setHoveredRoomId(room.id)}
-                          onMouseLeave={() =>
-                            setHoveredRoomId((prev) => (prev === room.id ? null : prev))
-                          }
-                          className="cursor-pointer"
-                        >
-                          <rect
-                            x={room.x}
-                            y={room.y}
-                            width={room.width}
-                            height={room.height}
-                            fill={highlighted ? style.selectedFill : style.fill}
-                            stroke={highlighted ? '#0F766E' : '#334155'}
-                            strokeWidth={highlighted ? 2.4 : 1.4}
-                          />
-
-                          {/* Fixtures & Architectural Furniture */}
-                          {showFixtures && renderRoomFixtures(room, highlighted)}
-
-                          {/* Door Swing Arc */}
-                          {renderDoorArc(room, highlighted)}
-
-                          {/* Exterior Window Glazing Marker */}
-                          {room.windowSide === 'top' && (
-                            <line
-                              x1={room.x + room.width * 0.25}
-                              y1={room.y}
-                              x2={room.x + room.width * 0.75}
-                              y2={room.y}
-                              stroke="#0F766E"
-                              strokeWidth={3.5}
-                            />
-                          )}
-                          {room.windowSide === 'bottom' && (
-                            <line
-                              x1={room.x + room.width * 0.25}
-                              y1={room.y + room.height}
-                              x2={room.x + room.width * 0.75}
-                              y2={room.y + room.height}
-                              stroke="#0F766E"
-                              strokeWidth={3.5}
-                            />
-                          )}
-                          {room.windowSide === 'right' && (
-                            <line
-                              x1={room.x + room.width}
-                              y1={room.y + room.height * 0.25}
-                              x2={room.x + room.width}
-                              y2={room.y + room.height * 0.75}
-                              stroke="#0F766E"
-                              strokeWidth={3.5}
-                            />
-                          )}
-                          {room.windowSide === 'left' && (
-                            <line
-                              x1={room.x}
-                              y1={room.y + room.height * 0.25}
-                              x2={room.x}
-                              y2={room.y + room.height * 0.75}
-                              stroke="#0F766E"
-                              strokeWidth={3.5}
-                            />
-                          )}
-
-                          {/* Room Label & Dimension Callout */}
-                          <text
-                            x={cx}
-                            y={showDimensions ? cy - 8 : cy + 3}
-                            textAnchor="middle"
-                            fontSize={compact ? 9.5 : 11.5}
-                            fontWeight={600}
-                            fill={highlighted ? '#0F766E' : '#0F172A'}
-                          >
-                            {room.name.length > 22 && compact
-                              ? `${room.name.slice(0, 19)}…`
-                              : room.name}
-                          </text>
-
-                          {showDimensions && (
-                            <>
-                              <text
-                                x={cx}
-                                y={cy + 7}
-                                textAnchor="middle"
-                                fontSize={compact ? 8.5 : 10}
-                                fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                                fill="#475569"
-                              >
-                                {room.dimensionsLabel}
-                              </text>
-                              <text
-                                x={cx}
-                                y={cy + 20}
-                                textAnchor="middle"
-                                fontSize={compact ? 8.5 : 9.5}
-                                fontWeight={600}
-                                fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                                fill={highlighted ? '#0F766E' : '#334155'}
-                              >
-                                {room.areaSqFt} sq.ft.
-                              </text>
-                            </>
-                          )}
-                        </g>
-                      );
-                    })}
-
-                    {/* Outer Envelope Total Area Dimension Callout */}
-                    {showDimensions && (
-                      <g pointerEvents="none">
-                        <line
-                          x1={blueprint.outerFrame.x}
-                          y1={blueprint.outerFrame.y - 20}
-                          x2={blueprint.outerFrame.x + blueprint.outerFrame.width}
-                          y2={blueprint.outerFrame.y - 20}
-                          stroke="#94A3B8"
-                          strokeWidth={1}
-                        />
-                        <line
-                          x1={blueprint.outerFrame.x}
-                          y1={blueprint.outerFrame.y - 25}
-                          x2={blueprint.outerFrame.x}
-                          y2={blueprint.outerFrame.y - 15}
-                          stroke="#94A3B8"
-                          strokeWidth={1}
-                        />
-                        <line
-                          x1={blueprint.outerFrame.x + blueprint.outerFrame.width}
-                          y1={blueprint.outerFrame.y - 25}
-                          x2={blueprint.outerFrame.x + blueprint.outerFrame.width}
-                          y2={blueprint.outerFrame.y - 15}
-                          stroke="#94A3B8"
-                          strokeWidth={1}
-                        />
-                        <rect
-                          x={blueprint.canvasWidth / 2 - 115}
-                          y={blueprint.outerFrame.y - 30}
-                          width={230}
-                          height={18}
-                          fill="#FAFBFD"
-                        />
-                        <text
-                          x={blueprint.canvasWidth / 2}
-                          y={blueprint.outerFrame.y - 17}
-                          textAnchor="middle"
-                          fontSize={10}
-                          fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-                          fontWeight={600}
-                          fill="#334155"
-                        >
-                          SBU {blueprint.superBuiltUpSqFt.toLocaleString()} SQ.FT. · CARPET{' '}
-                          {blueprint.carpetAreaSqFt.toLocaleString()} SQ.FT.
-                        </text>
-                      </g>
-                    )}
-                  </svg>
-                )}
-              </div>
-            </div>
-
-            {/* Bottom Inspector Bar: Selected Room Telemetry or Pan/Click Hint */}
-            <div className="px-4 py-2.5 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-              {activeRoom ? (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700">
-                  <span className="font-semibold text-teal-800">
-                    {activeRoom.name}
-                  </span>
-                  <span className="text-slate-300" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="font-mono-nums">{activeRoom.dimensionsLabel}</span>
-                  <span className="text-slate-300" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="font-mono-nums font-semibold text-slate-950">
-                    {activeRoom.areaSqFt.toLocaleString()} sq.ft.
-                  </span>
-                  {blueprint.carpetAreaSqFt > 0 && (
-                    <>
-                      <span className="text-slate-300" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="font-mono-nums text-slate-500">
-                        {Math.round(
-                          (activeRoom.areaSqFt / blueprint.carpetAreaSqFt) * 100
-                        )}
-                        % of Carpet Area
-                      </span>
-                    </>
-                  )}
-                </div>
-              ) : (
-                <span className="text-slate-500">
-                  {displayMode === 'blueprint'
-                    ? 'Click any room to inspect dimensions · Drag canvas to pan'
-                    : 'Drag drawing to pan · Use controls above to zoom, rotate, or inspect full screen'}
-                </span>
-              )}
-
-              {selectedRoomId && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedRoomId(null)}
-                  className="text-[11px] font-medium text-slate-500 hover:text-slate-900 underline"
-                >
-                  Clear selection
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Right Panel: Synchronized Room Schedule & Similar Units Across Project */}
-          <aside className="bg-white flex flex-col justify-between">
+        {/* 3. Main 2-Column Split-Pane Workspace: Room Schedule (Left) + 3D Viewport (Right) */}
+        <div className="grid grid-cols-1 lg:grid-cols-[290px_minmax(0,1fr)]">
+          {/* Left Panel: Room Dimension Schedule (Matching Reference Layout) + Sq.Ft/Sq.M Switch */}
+          <aside className="bg-[#F5F6F8] border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col justify-between order-2 lg:order-1">
             <div>
+              {/* BHK & Total Area Header OR Tabs if units exist */}
               {activeGroup && activeGroup.units.length > 0 ? (
-                <div className="px-3 pt-2.5 pb-2 border-b border-slate-200 bg-slate-50/70 space-y-2">
-                  <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-200/70 rounded-lg">
+                <div className="px-3 pt-2.5 pb-2 border-b border-slate-200 bg-[#EFEFEF] space-y-2">
+                  <div className="grid grid-cols-2 gap-1 p-0.5 bg-slate-200/80 rounded-lg">
                     <button
                       type="button"
                       onClick={() => setSidebarTab('rooms')}
@@ -1702,7 +1061,7 @@ export const InteractiveFloorPlanViewer: React.FC<
                           : 'text-slate-600 hover:text-slate-950'
                       }`}
                     >
-                      Room Schedule ({blueprint.rooms.length})
+                      Room Sizes ({blueprint.rooms.length})
                     </button>
                     <button
                       type="button"
@@ -1718,22 +1077,22 @@ export const InteractiveFloorPlanViewer: React.FC<
                   </div>
 
                   {sidebarTab === 'rooms' ? (
-                    <p className="text-[11px] text-slate-500 px-1">
-                      {blueprint.dataSource === 'measured_floor_plan'
-                        ? 'Extracted from unit floor plan drawing'
-                        : `${selectedConfig.label} layout breakdown`}
-                    </p>
+                    <div className="flex items-center justify-between px-1 pt-0.5 text-xs font-bold text-slate-900">
+                      <span>{selectedConfig.bhk || selectedConfig.label}</span>
+                      <span className="font-mono-nums">
+                        {formatAreaByUnit(
+                          blueprint.superBuiltUpSqFt || blueprint.carpetAreaSqFt,
+                          displayUnit
+                        )}
+                      </span>
+                    </div>
                   ) : (
                     <div className="space-y-1.5 px-0.5">
                       <p className="text-[11px] text-slate-500">
                         Units sharing{' '}
                         <span className="font-medium text-slate-800">
                           {activeGroup.groupTitle}
-                        </span>{' '}
-                        across{' '}
-                        {activeGroup.towersCovered.length > 0
-                          ? activeGroup.towersCovered.join(', ')
-                          : 'the project'}
+                        </span>
                       </p>
                       {activeGroup.towersCovered.length > 1 && (
                         <div className="flex flex-wrap gap-1">
@@ -1742,7 +1101,7 @@ export const InteractiveFloorPlanViewer: React.FC<
                             onClick={() => setSimilarTowerFilter('all')}
                             className={`px-2 py-0.5 text-[10px] font-medium rounded border transition-colors whitespace-nowrap ${
                               similarTowerFilter === 'all'
-                                ? 'bg-teal-700 border-teal-700 text-white'
+                                ? 'bg-[#0071BC] border-[#0071BC] text-white'
                                 : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
                             }`}
                           >
@@ -1755,7 +1114,7 @@ export const InteractiveFloorPlanViewer: React.FC<
                               onClick={() => setSimilarTowerFilter(tower)}
                               className={`px-2 py-0.5 text-[10px] font-medium rounded border transition-colors whitespace-nowrap ${
                                 similarTowerFilter === tower
-                                  ? 'bg-teal-700 border-teal-700 text-white'
+                                  ? 'bg-[#0071BC] border-[#0071BC] text-white'
                                   : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
                               }`}
                             >
@@ -1768,25 +1127,24 @@ export const InteractiveFloorPlanViewer: React.FC<
                   )}
                 </div>
               ) : (
-                <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
-                  <div>
-                    <h4 className="text-xs font-semibold text-slate-950">
-                      {isPlot ? 'Site & Setback Schedule' : 'Room & Area Schedule'}
-                    </h4>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      {blueprint.dataSource === 'measured_floor_plan'
-                        ? 'Extracted from floor plan drawing'
-                        : `${selectedConfig.label} architectural plan`}
-                    </p>
-                  </div>
-                  <span className="font-mono-nums text-[11px] text-slate-500 shrink-0">
-                    {blueprint.rooms.length} spaces
+                <div className="px-4 py-3 border-b border-slate-200 bg-[#EFEFEF] flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900 truncate">
+                    {selectedConfig.bhk || selectedConfig.label}
+                  </span>
+                  <span className="font-mono-nums text-xs font-bold text-slate-900 shrink-0">
+                    {formatAreaByUnit(
+                      blueprint.superBuiltUpSqFt || blueprint.carpetAreaSqFt,
+                      displayUnit
+                    )}
                   </span>
                 </div>
               )}
 
               {sidebarTab === 'units' && activeGroup && activeGroup.units.length > 0 ? (
-                <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
+                <div
+                  onWheel={handleScrollChaining}
+                  className={`divide-y divide-slate-200/70 max-h-[360px] bg-white overscroll-auto ${SUB_SCROLLER_CLASS}`}
+                >
                   {filteredSidebarSimilarUnits.map((unit) => {
                     const isUnitSelected = selectedUnit?.id === unit.id;
                     const statusColor =
@@ -1810,29 +1168,41 @@ export const InteractiveFloorPlanViewer: React.FC<
                           onSelectUnitId?.(unit.id);
                         }}
                         className={`w-full px-4 py-2.5 text-left flex items-center justify-between gap-2 transition-colors ${
-                          isUnitSelected ? 'bg-teal-50/90' : 'hover:bg-slate-50'
+                          isUnitSelected ? 'bg-[#0071BC] text-white' : 'hover:bg-slate-50'
                         }`}
                       >
                         <div className="min-w-0">
                           <p
                             className={`text-xs font-mono-nums truncate ${
                               isUnitSelected
-                                ? 'text-teal-950 font-semibold'
+                                ? 'text-white font-semibold'
                                 : 'text-slate-900 font-medium'
                             }`}
                           >
                             Unit {unit.unitNumber} · {unit.blockName}
                           </p>
-                          <p className="text-[11px] text-slate-500 truncate">
+                          <p
+                            className={`text-[11px] truncate ${
+                              isUnitSelected ? 'text-sky-100' : 'text-slate-500'
+                            }`}
+                          >
                             Fl {unit.floorNumber} · {unit.facing} · {unit.configLabel}
                           </p>
                         </div>
                         <div className="text-right shrink-0">
-                          <p className={`text-[11px] font-semibold capitalize ${statusColor}`}>
+                          <p
+                            className={`text-[11px] font-semibold capitalize ${
+                              isUnitSelected ? 'text-white' : statusColor
+                            }`}
+                          >
                             {unit.status}
                           </p>
-                          <p className="font-mono-nums text-[10px] text-slate-500">
-                            {unit.areaSqFt.toLocaleString()} sq.ft.
+                          <p
+                            className={`font-mono-nums text-[10px] ${
+                              isUnitSelected ? 'text-sky-100' : 'text-slate-500'
+                            }`}
+                          >
+                            {formatAreaByUnit(unit.areaSqFt, displayUnit)}
                           </p>
                         </div>
                       </button>
@@ -1840,11 +1210,19 @@ export const InteractiveFloorPlanViewer: React.FC<
                   })}
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
+                <div
+                  onWheel={handleScrollChaining}
+                  className={`divide-y divide-slate-200/75 max-h-[360px] overscroll-auto ${SUB_SCROLLER_CLASS}`}
+                >
                   {blueprint.rooms.map((room) => {
                     const isSelected = selectedRoomId === room.id;
                     const isHovered = hoveredRoomId === room.id;
                     const active = isSelected || isHovered;
+                    const dimText = formatDimensionsByUnit(
+                      room.dimensionsLabel,
+                      room.areaSqFt,
+                      displayUnit
+                    );
                     return (
                       <button
                         key={room.id}
@@ -1858,28 +1236,19 @@ export const InteractiveFloorPlanViewer: React.FC<
                         onMouseLeave={() =>
                           setHoveredRoomId((prev) => (prev === room.id ? null : prev))
                         }
-                        className={`w-full px-4 py-2.5 text-left flex items-center justify-between gap-2 transition-colors ${
-                          active ? 'bg-teal-50/90' : 'hover:bg-slate-50'
+                        className={`w-full px-4 py-2 text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                          active
+                            ? 'bg-[#0071BC] text-white font-semibold'
+                            : 'bg-white/60 text-slate-600 hover:bg-slate-200/60'
                         }`}
                       >
-                        <div className="min-w-0">
-                          <p
-                            className={`text-xs font-medium truncate ${
-                              active ? 'text-teal-900 font-semibold' : 'text-slate-800'
-                            }`}
-                          >
-                            {room.name}
-                          </p>
-                          <p className="font-mono-nums text-[11px] text-slate-500">
-                            {room.dimensionsLabel}
-                          </p>
-                        </div>
+                        <span className="truncate">{room.name}</span>
                         <span
-                          className={`font-mono-nums text-xs font-semibold shrink-0 ${
-                            active ? 'text-teal-800' : 'text-slate-900'
+                          className={`font-mono-nums whitespace-nowrap shrink-0 ${
+                            active ? 'text-white font-bold' : 'text-slate-700 font-semibold'
                           }`}
                         >
-                          {room.areaSqFt.toLocaleString()} sq.ft.
+                          {dimText}
                         </span>
                       </button>
                     );
@@ -1888,42 +1257,244 @@ export const InteractiveFloorPlanViewer: React.FC<
               )}
             </div>
 
-            {/* Area Breakdown Footer */}
-            <div className="p-4 border-t border-slate-200 bg-slate-50 space-y-1.5 text-xs">
-              <div className="flex items-center justify-between text-slate-600">
-                <span>Super Built-Up Area</span>
-                <span className="font-mono-nums font-semibold text-slate-900">
-                  {blueprint.superBuiltUpSqFt.toLocaleString()} sq.ft.
-                </span>
+            {/* Bottom Unit Switcher (Sq.Ft / Sq.M) + Carpet Area Footer */}
+            <div className="border-t border-slate-200 bg-[#F3F4F6]">
+              {/* Sq.Ft / Sq.M Pill Toggle Switch matching reference screenshot */}
+              <div className="py-3 px-4 border-b border-slate-200 flex flex-col items-center justify-center gap-1">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={displayUnit === 'sqm'}
+                  aria-label="Toggle between Square Feet and Square Meters"
+                  onClick={() =>
+                    setDisplayUnit((u) => (u === 'sqft' ? 'sqm' : 'sqft'))
+                  }
+                  className="relative w-10 h-5 rounded-full bg-[#0071BC] transition-colors focus:outline-none focus:ring-2 focus:ring-[#0071BC]/40"
+                >
+                  <span
+                    className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform duration-150 ${
+                      displayUnit === 'sqm' ? 'translate-x-5.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+                <div className="flex items-center gap-3 text-[11px] font-mono-nums">
+                  <button
+                    type="button"
+                    onClick={() => setDisplayUnit('sqft')}
+                    className={
+                      displayUnit === 'sqft'
+                        ? 'font-bold text-slate-900'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }
+                  >
+                    Sq.Ft
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDisplayUnit('sqm')}
+                    className={
+                      displayUnit === 'sqm'
+                        ? 'font-bold text-slate-900'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }
+                  >
+                    Sq.M
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center justify-between text-teal-900 font-semibold">
-                <span>
-                  RERA Carpet Area{efficiencyPct ? ` (${efficiencyPct})` : ''}
-                </span>
-                <span className="font-mono-nums">
-                  {blueprint.carpetAreaSqFt.toLocaleString()} sq.ft.
-                </span>
-              </div>
-              {!isPlot && blueprint.balconyAreaSqFt > 0 && (
-                <div className="flex items-center justify-between text-slate-500 text-[11px]">
-                  <span>Balconies / Outdoor Decks</span>
-                  <span className="font-mono-nums">
-                    {blueprint.balconyAreaSqFt.toLocaleString()} sq.ft.
+
+              <div className="p-3.5 space-y-1 text-xs bg-slate-50">
+                <div className="flex items-center justify-between text-slate-600">
+                  <span>Super Built-Up</span>
+                  <span className="font-mono-nums font-semibold text-slate-900">
+                    {formatAreaByUnit(blueprint.superBuiltUpSqFt, displayUnit)}
                   </span>
                 </div>
-              )}
-              {!isPlot && blueprint.wallAndCommonAreaSqFt > 0 && (
-                <div className="flex items-center justify-between text-slate-500 text-[11px]">
-                  <span>Walls, Shafts & Common Loading</span>
+                <div className="flex items-center justify-between text-teal-900 font-semibold">
+                  <span>
+                    Carpet Area{efficiencyPct ? ` (${efficiencyPct})` : ''}
+                  </span>
                   <span className="font-mono-nums">
-                    {blueprint.wallAndCommonAreaSqFt.toLocaleString()} sq.ft.
+                    {formatAreaByUnit(blueprint.carpetAreaSqFt, displayUnit)}
                   </span>
                 </div>
-              )}
+                {!isPlot &&
+                  (blueprint.balconyAreaSqFt > 0 || blueprint.utilityAreaSqFt > 0) && (
+                    <div className="flex items-center justify-between text-slate-500 text-[11px]">
+                      <span>Incl. Utility &amp; Balconies</span>
+                      <span className="font-mono-nums">
+                        {formatAreaByUnit(
+                          blueprint.utilityAreaSqFt + blueprint.balconyAreaSqFt,
+                          displayUnit
+                        )}
+                      </span>
+                    </div>
+                  )}
+              </div>
             </div>
           </aside>
+
+          {/* Right Interactive 3D / Drawing Viewport */}
+          <div className="relative bg-white overflow-hidden select-none order-1 lg:order-2 flex flex-col">
+            {/* Top Orientation Compass & Scale Readout (no backdrop-blur over WebGL canvas) */}
+            <div className="relative z-10 flex items-center justify-between px-4 pt-3 pointer-events-none">
+              <div className="text-[11px] text-slate-600 font-medium bg-white border border-slate-200 rounded-md px-2.5 py-1 shadow-xs">
+                <span>{blueprint.scaleLabel}</span>
+                {displayMode !== '3d' && rotationDeg !== 0 && (
+                  <span className="font-mono-nums text-slate-400 ml-1.5">
+                    · {rotationDeg}°
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-md px-2.5 py-1 text-[11px] text-slate-700 shadow-xs">
+                <Compass
+                  className="w-3.5 h-3.5 text-[#0071BC] transition-transform duration-200"
+                  style={{ transform: `rotate(${compassDeg}deg)` }}
+                />
+                <span className="font-medium">{selectedConfig.facing} Facing</span>
+              </div>
+            </div>
+
+            {/* Main Interactive 3D / Drawing Viewport */}
+            {displayMode === 'brochure' && matchingFloorPlanImage ? (
+              <div className="relative h-[430px] sm:h-[470px] w-full">
+                <ExactDrawingInteractiveOverlay
+                  imageUrl={matchingFloorPlanImage}
+                  alt={`${
+                    selectedUnit
+                      ? `Unit ${selectedUnit.unitNumber} (${selectedConfig.label})`
+                      : selectedConfig.label
+                  } exact floor plan`}
+                  rooms={blueprint.rooms}
+                  displayUnit={displayUnit}
+                  selectedRoomId={selectedRoomId}
+                  hoveredRoomId={hoveredRoomId}
+                  onSelectRoom={setSelectedRoomId}
+                  onHoverRoom={setHoveredRoomId}
+                  zoom={zoom}
+                  pan={pan}
+                  rotationDeg={rotationDeg}
+                  onPanChange={setPan}
+                  isScanning={isScanningDrawing}
+                  scanError={drawingScanError}
+                  onScanDrawing={
+                    !isPlot ? () => void handleScanExactDrawing(true) : undefined
+                  }
+                  imgMaxHeightClass="max-h-[400px] sm:max-h-[435px]"
+                  onImageClickFallback={() =>
+                    onOpenLightbox(
+                      matchingFloorPlanImage,
+                      `${selectedConfig.label} Floor Plan${
+                        isVilla || hasVillaFloorLevels ? ` · ${selectedFloorLevel}` : ''
+                      }`
+                    )
+                  }
+                />
+              </div>
+            ) : (
+              <div className="relative h-[430px] sm:h-[470px] w-full">
+                {isScanningDrawing && (
+                  <div className="pointer-events-none absolute top-2 left-4 z-20 inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-xs">
+                    <Loader2 className="w-3 h-3 animate-spin text-[#0071BC]" />
+                    Syncing 3D plan to exact drawing...
+                  </div>
+                )}
+                <FloorPlan3DCanvas
+                  ref={threeCanvasRef}
+                  blueprint={blueprint}
+                  viewMode="3d"
+                  displayUnit={displayUnit}
+                  selectedRoomId={selectedRoomId}
+                  hoveredRoomId={hoveredRoomId}
+                  onSelectRoom={setSelectedRoomId}
+                  onHoverRoom={setHoveredRoomId}
+                  isPlot={isPlot}
+                  facingLabel={selectedConfig.facing}
+                  onWebglFallback={
+                    matchingFloorPlanImage
+                      ? () => setDisplayMode('brochure')
+                      : undefined
+                  }
+                />
+              </div>
+            )}
+
+            {/* Bottom Inspector & Disclaimer Bar */}
+            <div className="px-4 py-2 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              {activeRoom ? (
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-700">
+                  <span className="font-semibold text-[#0071BC]">
+                    {activeRoom.name}
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-mono-nums">
+                    {formatDimensionsByUnit(
+                      activeRoom.dimensionsLabel,
+                      activeRoom.areaSqFt,
+                      displayUnit
+                    )}
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-mono-nums font-semibold text-slate-950">
+                    {formatAreaByUnit(activeRoom.areaSqFt, displayUnit)}
+                  </span>
+                </div>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  {displayMode === '3d'
+                    ? 'Drag to orbit 3D plan · Click any room to highlight dimensions'
+                    : hasBlueprintImageBounds
+                      ? 'Click any room on the drawing or left list to highlight dimensions'
+                      : isScanningDrawing
+                        ? 'Scanning drawing rooms to map interactive highlights...'
+                        : 'Select a room on the left to inspect dimensions · Click Detect Room Highlights'}
+                </span>
+              )}
+
+              <div className="flex items-center gap-3 ml-auto">
+                <span className="text-[11px] text-slate-400">
+                  Disclaimer: All Dimension and Sizes mentioned are approximate.
+                </span>
+                {selectedRoomId && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRoomId(null)}
+                    className="text-[11px] font-medium text-slate-500 hover:text-slate-900 underline whitespace-nowrap"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
+
+      {/* Full-Screen 3D Studio Showcase Modal */}
+      <FloorPlanShowcaseModal
+        open={studioOpen}
+        onClose={() => setStudioOpen(false)}
+        bhkLabel={selectedConfig.bhk || selectedConfig.label}
+        titleLabel={
+          selectedUnit
+            ? `Unit ${selectedUnit.unitNumber} · ${selectedConfig.label}`
+            : selectedConfig.label
+        }
+        facingLabel={selectedConfig.facing}
+        blueprint={blueprint}
+        matchingFloorPlanImage={matchingFloorPlanImage}
+        initialViewMode={displayMode}
+        initialDisplayUnit={displayUnit}
+        isPlot={isPlot}
+        isScanningDrawing={isScanningDrawing}
+        drawingScanError={drawingScanError}
+        onScanDrawing={!isPlot ? () => void handleScanExactDrawing(true) : undefined}
+      />
 
       {/* 3. AI Floor Plan Layout Strengths & Limitations Analysis */}
       <FloorPlanAiAnalysisPanel
